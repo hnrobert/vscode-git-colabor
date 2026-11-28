@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// The minimum of the `vscode` module the tree provider touches on a reload —
-// enough to run the REAL provider through "CLI fails, fails, recovers".
+// The minimum of the `vscode` module the tree provider touches on a reload
+// and on a root render — enough to run the REAL provider through
+// "CLI fails, fails, recovers".
 vi.mock('vscode', () => {
   class TreeItem {
     label: string;
@@ -9,7 +10,7 @@ vi.mock('vscode', () => {
     description?: string;
     tooltip?: unknown;
     iconPath?: unknown;
-    command?: unknown;
+    command?: { command: string; arguments?: unknown[] };
     constructor(label: string) {
       this.label = label;
     }
@@ -31,6 +32,8 @@ vi.mock('vscode', () => {
     ThemeIcon: class {},
     ThemeColor: class {},
     EventEmitter,
+    // no remembered identities in any settings layer
+    workspace: { getConfiguration: () => ({ inspect: () => undefined, get: () => [] }) },
   };
 });
 
@@ -38,9 +41,12 @@ import { IdentityTreeProvider } from '../../src/tree/IdentityTreeProvider.js';
 import type { CliClient } from '../../src/cli/CliClient.js';
 import type { GitApi } from '../../src/git-ext/GitApi.js';
 
-const FAILED = {
-  ok: false as const,
-  error: { code: 'GIT_NOT_FOUND', message: 'spawn git ENOENT', exitCode: 1 },
+type Failure = { ok: false; error: { code: string; message: string; exitCode: number }; data: null };
+
+const GENERIC: Failure = { ok: false, error: { code: 'INTERNAL', message: 'unexpected', exitCode: 1 }, data: null };
+const GIT_MISSING: Failure = {
+  ok: false,
+  error: { code: 'GIT_NOT_FOUND', message: 'cannot start git ("git"): spawn git ENOENT', exitCode: 1 },
   data: null,
 };
 const OK_STATUS = {
@@ -56,20 +62,21 @@ const OK_STATUS = {
     available: [],
   },
 };
+const GIT_MISSING_LABEL = 'Git not found';
 
 /** a provider whose `identity status` fails for the first N calls, then answers */
-function harness(failures: number) {
+function harness(failures: number, failure: Failure = GENERIC) {
   let statusCalls = 0;
   const cli = {
     run: async (args: string[]) => {
       if (args[0] === 'identity' && args[1] === 'status') {
         statusCalls++;
-        return statusCalls <= failures ? FAILED : OK_STATUS;
+        return statusCalls <= failures ? failure : OK_STATUS;
       }
       return { ok: true, data: { candidates: [], added: [] } }; // coauthor suggest / identity import
     },
   };
-  const git = { selectedRepoRoot: () => '/r', hasRepositories: true, api: {}, repoRoots: ['/r'] };
+  const git = { selectedRepoRoot: () => '/r', hasRepositories: true, api: {}, repoRoots: ['/r'], repositories: [] };
   const provider = new IdentityTreeProvider(cli as unknown as CliClient, git as unknown as GitApi);
   return { provider, calls: () => statusCalls };
 }
@@ -90,7 +97,7 @@ describe('IdentityTreeProvider — reload retry while the CLI fails', () => {
     const rows = await provider.getChildren();
     expect(rows).toHaveLength(1);
     expect(rows[0].label).toBe('Cannot read repository status — retrying');
-    expect(rows[0].description).toBe('GIT_NOT_FOUND: spawn git ENOENT');
+    expect(rows[0].description).toBe('INTERNAL: unexpected');
 
     // not before 5 s …
     await vi.advanceTimersByTimeAsync(4_999);
@@ -131,5 +138,38 @@ describe('IdentityTreeProvider — reload retry while the CLI fails', () => {
     provider.dispose();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(calls()).toBe(1);
+  });
+});
+
+describe('IdentityTreeProvider — git that cannot be started', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('is a plain notice — what was tried, and nothing to click', async () => {
+    const { provider } = harness(Number.MAX_SAFE_INTEGER, GIT_MISSING);
+    await provider.reload();
+
+    const rows = await provider.getChildren();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).toBe(GIT_MISSING_LABEL);
+    // names the binary that could not be started
+    expect(rows[0].description).toBe('GIT_NOT_FOUND: cannot start git ("git"): spawn git ENOENT');
+    // no install prompt, no setting to open
+    expect(rows[0].command).toBeUndefined();
+    expect(rows[0].tooltip).not.toMatch(/install|download|git\.path/i);
+  });
+
+  it('keeps retrying while git is missing, and the notice gives way to the normal view once git starts', async () => {
+    const { provider, calls } = harness(1, GIT_MISSING);
+    await provider.reload();
+    expect((await provider.getChildren()).map((r) => r.label)).toEqual([GIT_MISSING_LABEL]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(calls()).toBe(2);
+    const labels = (await provider.getChildren()).map((r) => r.label);
+    expect(labels[0]).toBe('Identity'); // the regular view is back
+    expect(labels).not.toContain(GIT_MISSING_LABEL);
   });
 });

@@ -33,9 +33,14 @@ function gitCommand(): string {
   return process.env.GIT_COLABOR_GIT?.trim() || 'git';
 }
 
+/** spawn failures meaning "this is not an executable we can run" (missing, a directory, not executable) */
+const CANNOT_START = new Set(['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR']);
+
 /**
  * A git that cannot even be started is a setup problem, not a crash: say
- * which binary was tried and how to point us at the right one.
+ * which binary was tried and how to point us at the right one. The
+ * `GIT_NOT_FOUND` code is what the extension keys its "Git not found"
+ * guidance on.
  */
 function gitNotFound(cmd: string, e: NodeJS.ErrnoException): AppError {
   return new AppError({
@@ -66,7 +71,9 @@ function run(args: string[], opts: GitOptions): Promise<GitResult> {
     child.stderr.on('data', (d) => {
       stderr += d.toString('utf8');
     });
-    child.on('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? gitNotFound(cmd, e) : e));
+    child.on('error', (e: NodeJS.ErrnoException) =>
+      reject(e.code !== undefined && CANNOT_START.has(e.code) ? gitNotFound(cmd, e) : e),
+    );
     child.on('close', (code) => {
       resolve({ stdout, stderr, exitCode: code ?? 0 });
     });

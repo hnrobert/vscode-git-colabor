@@ -30,9 +30,11 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   readonly onDidChangeTreeData = this._onDidChange.event;
 
   private status: StatusJson | undefined;
-  /** why the last `identity status` failed (`CODE: message`) — shown as a row
+  /** why the last `identity status` failed (`CODE: message`) — shown as rows
    *  instead of a silently blank view; undefined again once a reload succeeds */
   private loadError: string | undefined;
+  /** the failed call's error code — `GIT_NOT_FOUND` gets its own guidance rows */
+  private loadErrorCode: string | undefined;
   /** per-window identity overlay (see SessionIdentityController); when set it
    *  is displayed as THE active identity without any repo-state backing */
   private sessionOverride: { id: string; name: string; email: string; sshCommand?: string } | undefined;
@@ -105,6 +107,7 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
     ]);
     this.status = statusRes.ok ? (statusRes.data as StatusJson) : undefined;
     this.loadError = statusRes.ok ? undefined : `${statusRes.error.code}: ${statusRes.error.message}`;
+    this.loadErrorCode = statusRes.ok ? undefined : statusRes.error.code;
     // keep trying while the CLI fails; stop the moment it answers again
     if (statusRes.ok) this.reloadRetry.cancel();
     else this.reloadRetry.arm();
@@ -178,7 +181,7 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   }
 
   async getChildren(element?: ColaborItem): Promise<ColaborItem[]> {
-    if (!this.status) return this.loadError ? [this.statusErrorItem()] : [];
+    if (!this.status) return this.loadError ? this.statusErrorItems() : [];
     if (!element) return this.roots();
     switch (element.kind) {
       case 'identities-group':
@@ -191,16 +194,24 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   }
 
   /**
-   * The view is empty because `identity status` failed (git unreachable,
-   * unreadable store, …): say why and where to look, instead of a blank
-   * panel whose only trace is the output channel. No commands on this row.
+   * The view is empty because `identity status` failed: say why instead of a
+   * blank panel whose only trace is the output channel. Git that cannot be
+   * started is a plain notice — what was tried, nothing to click: VS Code
+   * raises its own "Git not found" warning, and this view does not tell
+   * people to install things.
    */
-  private statusErrorItem(): ColaborItem {
-    return new ColaborItem('Cannot read repository status — retrying', 'status-error', {
-      description: this.loadError,
-      tooltip: `${this.loadError}\n\nRetrying every ${ReloadRetry.INTERVAL_MS / 1000} s.\nDetails: Git Colabor output channel (View → Output).`,
-      icon: 'error',
-    });
+  private statusErrorItems(): ColaborItem[] {
+    const gitMissing = this.loadErrorCode === 'GIT_NOT_FOUND';
+    const every = `${ReloadRetry.INTERVAL_MS / 1000} s`;
+    return [
+      new ColaborItem(gitMissing ? 'Git not found' : 'Cannot read repository status — retrying', 'status-error', {
+        description: this.loadError,
+        tooltip: gitMissing
+          ? `Git Colabor could not start git, so there is nothing to show.\n\nChecking again every ${every}.`
+          : `${this.loadError}\n\nRetrying every ${every}.\nDetails: Git Colabor output channel (View → Output).`,
+        icon: gitMissing ? 'warning' : 'error',
+      }),
+    ];
   }
 
   dispose(): void {
