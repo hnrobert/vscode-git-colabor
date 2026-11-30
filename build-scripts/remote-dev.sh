@@ -88,25 +88,96 @@ win_ps() {
 # at the end of every parsed value — a server path, a file size, an answer.
 win_capture() { win_ps "$1" | tr -d '\r'; }
 
-# The content of a PowerShell single-quoted string (' is doubled).
-ps_lit() { printf '%s' "${1//\'/\'\'}"; }
+# The content of a PowerShell single-quoted string (' is doubled). Split and
+# join in plain assignments, for the same reason as fill(): with
+# `${var//\'/\'\'}` bash 5 yields O''Brien but bash 3.2 yields O\'\'Brien.
+ps_lit() {
+  local s="$1" out="" q="'"
+  while :; do
+    case "$s" in
+      *"$q"*)
+        out="$out${s%%"$q"*}''"
+        s="${s#*"$q"}"
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s' "$out$s"
+}
 
-# fill <template> NAME value [NAME value…] — replace __NAME__ placeholders.
+# fill <template> NAME value [NAME value…] — replace __NAME__ placeholders,
+# substituting every value VERBATIM.
+#
+# Deliberately not `${var//__NAME__/$value}`: bash 5 treats backslashes in
+# that replacement as escapes, which silently turned the probe's regular
+# expression `^\\\\\.\\pipe\\` into an invalid `^\\\.\pipe\` on its way to
+# the host. Splitting on the placeholder and joining in plain assignments
+# touches no backslash, and two checks turn any slip into an explicit LOCAL
+# error instead of a broken script sent to the host: every NAME must exist
+# in the original template, and every value must survive the whole run
+# intact (a later placeholder cannot rewrite an earlier value).
 fill() {
-  local s="$1"
+  local tpl="$1" s="$1" key val rest out i n next
   shift
-  while [ $# -ge 2 ]; do
-    s="${s//__$1__/$2}"
-    shift 2
+  n=$#
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    next=$((i + 1))
+    key="__${!i}__"
+    val="${!next}"
+    case "$tpl" in
+      *"$key"*) ;;
+      *)
+        echo "internal error: the template has no $key placeholder" >&2
+        return 1
+        ;;
+    esac
+    rest="$s"
+    out=""
+    while :; do
+      case "$rest" in
+        *"$key"*)
+          out="$out${rest%%"$key"*}$val"
+          rest="${rest#*"$key"}"
+          ;;
+        *)
+          break
+          ;;
+      esac
+    done
+    s="$out$rest"
+    i=$((i + 2))
+  done
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    next=$((i + 1))
+    val="${!next}"
+    if [ -n "$val" ]; then
+      case "$s" in
+        *"$val"*) ;;
+        *)
+          echo "internal error: __${!i}__ was not substituted verbatim" >&2
+          return 1
+          ;;
+      esac
+    fi
+    i=$((i + 2))
   done
   printf '%s' "$s"
 }
 
+# The PowerShell scripts below are read into variables straight from their
+# here-documents (`read -r -d ''`, which just reads to EOF). NOT with
+# `$(cat <<'PS' …)`: bash 3.2 — the /bin/bash every macOS ships with — cannot
+# parse a here-document holding parentheses or backticks inside a command
+# substitution, and would read the PowerShell as shell.
 # The vscode-server directory: the one matching the local VS Code commit
 # when present, else the newest. Both layouts Remote-SSH has used on Windows
 # are searched — the CLI's cli\servers\Stable-<commit>\server and the older
 # bin\<commit>.
-WIN_FIND_SERVER=$(cat <<'PS'
+read -r -d '' WIN_FIND_SERVER <<'PS' || true
 $root = Join-Path $env:USERPROFILE ".vscode-server"
 $want = "__COMMIT__"
 $cands = @(Get-ChildItem (Join-Path $root "cli\servers") -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName "server" })
@@ -121,12 +192,11 @@ foreach ($c in $cands) {
 if (-not $best) { [Console]::Error.WriteLine("no vscode-server found on host"); exit 1 }
 $best
 PS
-)
 
 # The demo repo (idempotent), same content as the POSIX version. __DIR__ is
 # a PowerShell expression for the directory. Reports the directory it used
 # on the last line.
-WIN_DEMO_REPO=$(cat <<'PS'
+read -r -d '' WIN_DEMO_REPO <<'PS' || true
 $dir = __DIR__
 if (Test-Path (Join-Path $dir ".git")) { "demo already provisioned: $dir"; "demo_dir=$dir"; exit 0 }
 $git = (Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
@@ -155,18 +225,17 @@ commit "Alice Example" "alice@example.com" "add co-author catalogue"
 "demo created: $dir (5 commits / 3 committers / .git-coauthors)"
 "demo_dir=$dir"
 PS
-)
 
 # Install + verify + "is a window connected", in ONE round trip. The window
 # probe shares the logic of host_has_window below and reports on the last
 # line; everything before is the server CLI's own output. The upload is
 # checked first: an incomplete vsix would otherwise fail inside the CLI.
-WIN_INSTALL=$(cat <<'PS'
-$server = "__SERVER__"
+read -r -d '' WIN_INSTALL <<'PS' || true
+$server = '__SERVER__'
 $vsix = Join-Path $env:USERPROFILE "git-colabor-dev.vsix"
 if (-not (Test-Path $vsix)) { [Console]::Error.WriteLine("ERROR: the vsix did not arrive on the host"); exit 1 }
 $size = (Get-Item $vsix).Length
-if ($size -ne __SIZE__) { [Console]::Error.WriteLine("ERROR: the vsix arrived incomplete — $size of __SIZE__ bytes"); exit 1 }
+if ([string]$size -ne "__SIZE__") { [Console]::Error.WriteLine("ERROR: the vsix arrived incomplete — $size of __SIZE__ bytes"); exit 1 }
 $node = Join-Path $server "node.exe"
 $main = Join-Path $server "out\server-main.js"
 & $node $main --install-extension $vsix --force
@@ -176,13 +245,12 @@ $list = & $node $main --list-extensions --show-versions
 if (-not ($list -match "hnrobert\.vscode-git-colabor@")) { [Console]::Error.WriteLine("ERROR: extension not found in server list"); exit 1 }
 __PROBE_WINDOW__
 PS
-)
 
 # Is a window connected? A live askpass pipe proves it — each extension host
 # starts one — and its descriptor file names the pipe and the pid. A running
 # vscode-server is the fallback (same as the POSIX pgrep): it lives only
 # while a client is connected. Ends with "have_window=0" or "have_window=1".
-WIN_PROBE_WINDOW=$(cat <<'PS'
+read -r -d '' WIN_PROBE_WINDOW <<'PS' || true
 $data = Join-Path $env:APPDATA "git-colabor"
 # .NET lists pipes WITH their \\.\pipe\ prefix: bare names are compared on both sides
 try { $names = @([IO.Directory]::GetFiles("\\.\pipe\") | ForEach-Object { $_ -replace "^\\\\\.\\pipe\\", "" }) } catch { $names = @() }
@@ -199,7 +267,6 @@ if (-not $live) {
 }
 "have_window=$([int]$live)"
 PS
-)
 
 # Ask already-open windows on the host to pick up the new build: the
 # extension polls <dataDir>/dev-reload. The marker carries the sha256 of the
@@ -208,26 +275,24 @@ PS
 # it restarts just the extension host; a mismatch (new commands/menus) needs
 # a full window reload. (Windows running a build from before this mechanism
 # need one last manual "Developer: Reload Window".)
-WIN_MARKER=$(cat <<'PS'
+read -r -d '' WIN_MARKER <<'PS' || true
 $data = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $env:USERPROFILE "AppData\Roaming" }
 $dir = Join-Path $data "git-colabor"
 New-Item -ItemType Directory -Force $dir | Out-Null
 [IO.File]::WriteAllText((Join-Path $dir "dev-reload"), "__HASH__")
 PS
-)
 
-WIN_LIST_EXTENSIONS=$(cat <<'PS'
-$server = "__SERVER__"
+read -r -d '' WIN_LIST_EXTENSIONS <<'PS' || true
+$server = '__SERVER__'
 & (Join-Path $server "node.exe") (Join-Path $server "out\server-main.js") --list-extensions --show-versions
 PS
-)
 
 # The extension's own output-channel log — the server persists it as
 # exthost<N>\HNRobert.vscode-git-colabor\Git Colabor.log — newest first;
 # the extension host's log is the fallback. Searched across ALL session
 # directories: the newest one is usually just a server-CLI run
 # (remoteCLI.log only), not the session a window is attached to.
-WIN_LOGS=$(cat <<'PS'
+read -r -d '' WIN_LOGS <<'PS' || true
 $logs = Join-Path $env:USERPROFILE ".vscode-server\data\logs"
 $file = Get-ChildItem $logs -Recurse -Depth 4 -Filter "Git Colabor.log" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "HNRobert\.vscode-git-colabor" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $file) { $file = Get-ChildItem $logs -Recurse -Depth 4 -Filter "remoteexthost.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 }
@@ -236,7 +301,6 @@ if (-not $file) { [Console]::Error.WriteLine("no extension-host log under $logs"
 # -Encoding UTF8: the log has no BOM, and Windows PowerShell would otherwise read it in the ANSI code page
 Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Tail 60 -Wait
 PS
-)
 
 # ── remote steps ────────────────────────────────────────────────────────────
 
@@ -279,7 +343,8 @@ setup_demo_repo() {
     if [ -n "$REMOTE_DIR" ]; then dir_expr="'$(ps_lit "$REMOTE_DIR")'"
     else dir_expr='(Join-Path $env:USERPROFILE "git-colabor-demo")'; fi
     out="$(win_capture "$(fill "$WIN_DEMO_REPO" DIR "$dir_expr")")"
-    printf '%s\n' "$out"
+    # the host's own message; the directory it reports is parsed below
+    printf '%s\n' "$out" | grep -v '^demo_dir=' || true
     REMOTE_DIR="$(printf '%s\n' "$out" | sed -n 's/^demo_dir=//p' | tail -1)"
     [ -n "$REMOTE_DIR" ] || { echo "could not determine the demo directory on $HOST" >&2; exit 1; }
     return
