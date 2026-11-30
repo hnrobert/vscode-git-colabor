@@ -107,3 +107,69 @@ describe('expandTilde / pathLike', () => {
     expect(pathLike('id_ed25519')).toBe(false);
   });
 });
+
+describe('Windows paths — backslashes are separators, not part of a "bare word"', () => {
+  const win = { win32: true };
+  const posix = { win32: false };
+  const dir = 'C:\\Users\\Administrator\\ssh';
+  /** what listDirRows returns for that directory on a real Windows machine */
+  const seeded = (): DirCache => {
+    const cache: DirCache = new Map();
+    cache.set(`${dir}/`, [
+      { label: '$(folder) old/', description: `${dir}/old`, detail: 'directory', dirPath: `${dir}/old` },
+      { label: '$(key) id_ed25519', description: `${dir}/`, detail: 'OpenSSH private key', keyPath: `${dir}/id_ed25519` },
+      { label: '$(key) id_work', description: `${dir}/`, detail: 'OpenSSH private key', keyPath: `${dir}/id_work` },
+    ]);
+    return cache;
+  };
+
+  it('a backslash directory is listed, in the spelling the user typed', async () => {
+    const rows = await pathCompletions(`${dir}\\`, home, seeded(), sshDir, win);
+    expect(rows.map((r) => r.label)).toEqual([
+      `$(folder) ${dir}\\old\\`,
+      `$(key) ${dir}\\id_ed25519`,
+      `$(key) ${dir}\\id_work`,
+    ]);
+  });
+
+  it('narrows by the file name after the last backslash', async () => {
+    const rows = await pathCompletions(`${dir}\\id_w`, home, seeded(), sshDir, win);
+    expect(rows.map((r) => r.label)).toEqual([`$(key) ${dir}\\id_work`]);
+    expect(rows[0].keyPath).toBe(`${dir}/id_work`); // the path itself: either separator opens it
+  });
+
+  it('a fully typed path is the one row left — so Enter accepts it instead of an unrelated action', async () => {
+    const rows = await pathCompletions(`${dir}\\id_ed25519`, home, seeded(), sshDir, win);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].keyPath).toBe(`${dir}/id_ed25519`);
+  });
+
+  it('drills into a directory with a backslash typed after a forward slash', async () => {
+    // mixed separators are what VS Code itself hands back (fsPath keeps the drive letter lowercase)
+    const rows = await pathCompletions(`${home}/.ssh\\id_p`, home, new Map(), sshDir, win);
+    expect(rows.map((r) => r.label)).toEqual([`$(key) ${home}/.ssh\\id_plain`]);
+    expect(rows[0].keyPath).toBe(join(sshDir, 'id_plain'));
+  });
+
+  it('~\\ expands the tilde the same way ~/', async () => {
+    // only `~` is replaced — the rest keeps the user's spelling
+    expect(expandTilde('~\\.ssh', home, win)).toBe(`${home}\\.ssh`);
+    // (that pure-backslash form resolves only on a real Windows file system, so the
+    // listing below uses the mixed spelling, which both platforms resolve)
+    const rows = await pathCompletions('~/.ssh\\', home, new Map(), sshDir, win);
+    expect(rows.some((r) => r.keyPath && r.label === '$(key) ~/.ssh\\id_plain')).toBe(true);
+    // directories keep the typed separator; files get none
+    expect(rows.filter((r) => r.dirPath).every((r) => r.label.endsWith('\\'))).toBe(true);
+    expect(rows.filter((r) => r.keyPath).every((r) => !/[\\/]$/.test(r.label))).toBe(true);
+    // off Windows the backslash is an ordinary character — unchanged
+    expect(expandTilde('~\\.ssh', home, posix)).toBe('~\\.ssh');
+  });
+
+  it('off Windows a backslash path is still just a bare word (no behavior change there)', async () => {
+    const rows = await pathCompletions(`${dir}\\`, home, seeded(), sshDir, posix);
+    expect(rows).toEqual([]);
+    expect(pathLike(`${dir}\\id_ed25519`, posix)).toBe(false);
+    expect(pathLike(`${dir}\\id_ed25519`, win)).toBe(true);
+    expect(pathLike('C:/keys/id_ed25519', win)).toBe(true);
+  });
+});

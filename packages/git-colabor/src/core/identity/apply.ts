@@ -10,6 +10,7 @@ import { keyUsable, fingerprintOfFile } from './keys.js';
 import { disableSigning, writeIdentitySigning } from './sign.js';
 import { discoverSessionBridge } from '../secrets/session-bridge.js';
 import { getEffectiveConfig, getConfig } from '../git/config.js';
+import { askpassWrapperScript, sshCommandFor } from '../git/shell.js';
 import type { Identity, Source } from '../types.js';
 
 export type ApplyOpts = {
@@ -102,7 +103,7 @@ export async function applyResolvedIdentity(args: {
  */
 export async function ensureAskpassWrapper(askpassScriptPath: string): Promise<string> {
   const wrapperPath = join(dataDir(), 'askpass-wrapper.sh');
-  const content = `#!/bin/sh\nexec "${process.execPath}" "${askpassScriptPath}" "$@"\n`;
+  const content = askpassWrapperScript(process.execPath, askpassScriptPath);
   try {
     const existing = await readFile(wrapperPath, 'utf8');
     if (existing === content) return wrapperPath;
@@ -139,17 +140,13 @@ export async function applyIdentity(
         await setPushKey(id, { ...push, fingerprint: fp });
         push.fingerprint = fp;
       }
-      const bare = `ssh -i ${push.path} -o IdentitiesOnly=yes`;
       // Bake the SSH_ASKPASS prefix only when the extension bridge is
       // reachable; REQUIRE=force kills the tty fallback, so a bare bridge-less
       // bake would break every push for pure-CLI users
       const bridge = (opts.socketPath && opts.token) || discoverSessionBridge();
-      if (opts.askpassScriptPath && bridge) {
-        const wrapper = await ensureAskpassWrapper(opts.askpassScriptPath);
-        sshCommand = `SSH_ASKPASS="${wrapper}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ${bare}`;
-      } else {
-        sshCommand = bare;
-      }
+      sshCommand = sshCommandFor(push.path, {
+        askpassWrapper: opts.askpassScriptPath && bridge ? await ensureAskpassWrapper(opts.askpassScriptPath) : undefined,
+      });
     } else {
       keyMissing = true;
     }

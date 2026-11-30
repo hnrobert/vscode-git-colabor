@@ -68,6 +68,13 @@ describe('sameKey', () => {
     expect(sameKey('/k/id_alice.pub', '/k/id_alice')).toBe(true);
     expect(sameKey('/k/id_alice', '/k/id_bob')).toBe(false);
   });
+
+  it('reads a Windows path alike whether spelled with backslashes or slashes', () => {
+    // the store carries the path as picked (`\`), git reports back what was
+    // written for ssh-keygen (`/`) — the Signing row must still recognize it
+    expect(sameKey('C:\\Users\\me\\.ssh\\id.pub', 'C:/Users/me/.ssh/id')).toBe(true);
+    expect(sameKey('C:\\Users\\me\\.ssh\\id', 'C:/Users/me/.ssh/other')).toBe(false);
+  });
 });
 
 describe('signingMatch', () => {

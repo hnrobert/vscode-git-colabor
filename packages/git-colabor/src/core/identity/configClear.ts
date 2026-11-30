@@ -1,17 +1,21 @@
 import { getConfig, unsetConfig } from '../git/config.js';
 import type { SignKeyRef } from '../types.js';
+import { samePath } from '../git/shell.js';
 
 /** strip a `.pub` suffix — signing via the agent uses the public half */
 const bare = (p: string): string => p.trim().replace(/\.pub$/, '');
 
-/** does an sshCommand reference the given key path (`ssh -i <key> …`)? */
-const sshCommandUses = (command: string, keyPath: string): boolean => command.includes(bare(keyPath));
+const slashes = (s: string): string => s.replace(/\\/g, '/');
+
+/** does an sshCommand reference the given key path (`ssh -i <key> …`)? Separator style aside — the command carries forward slashes on Windows. */
+const sshCommandUses = (command: string, keyPath: string): boolean => slashes(command).includes(slashes(bare(keyPath)));
 
 /** does a configured signing key belong to the identity (SSH path or GPG fingerprint)? */
 function signingKeyOwned(configured: string, keys: { sshPaths: string[]; gpgFingerprint?: string }): boolean {
   const value = configured.trim();
   if (!value) return false;
-  if (keys.sshPaths.some((p) => bare(p) === bare(value))) return true;
+  // separator style aside: the config carries forward slashes on Windows
+  if (keys.sshPaths.some((p) => samePath(bare(p), bare(value)))) return true;
   if (keys.gpgFingerprint) {
     // a GPG key id matches the tail of its fingerprint
     const hex = (k: string) => (/^(0x)?[0-9a-f]{8,}!?$/i.test(k) ? k.replace(/^0x/i, '').replace(/!$/, '').toUpperCase() : undefined);

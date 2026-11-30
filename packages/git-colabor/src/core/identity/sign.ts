@@ -12,6 +12,7 @@ import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import type { Identity, Source } from '../types.js';
+import { signWrapperScript, toShellPath } from '../git/shell.js';
 
 async function safeTopLevel(cwd?: string): Promise<string | undefined> {
   try {
@@ -36,19 +37,7 @@ async function safeTopLevel(cwd?: string): Promise<string | undefined> {
 export async function ensureSignWrapper(askpassScriptPath?: string): Promise<string> {
   const wrapperPath = join(dataDir(), 'sign-wrapper.sh');
   const askpass = askpassScriptPath ? await ensureAskpassWrapper(askpassScriptPath) : join(dataDir(), 'askpass-wrapper.sh');
-  const content = [
-    '#!/bin/sh',
-    '# extract -f <key> so the askpass helper can fingerprint it even when',
-    '# the prompt carries no key path (bare "Enter passphrase:" on some OpenSSH)',
-    'signkey=',
-    'prev=',
-    'for a in "$@"; do',
-    '  if [ "$prev" = "-f" ]; then signkey="$a"; break; fi',
-    '  prev="$a"',
-    'done',
-    `SSH_ASKPASS="${askpass}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 GIT_COLABOR_SIGNING_KEY="$signkey" exec ssh-keygen "$@"`,
-    '',
-  ].join('\n');
+  const content = signWrapperScript(askpass);
   if (existsSync(wrapperPath)) {
     const existing = await readFile(wrapperPath, 'utf8');
     if (existing === content) return wrapperPath;
@@ -107,7 +96,9 @@ export async function writeIdentitySigning(
   if (!cfg) return undefined;
   await setConfig('commit.gpgsign', 'true', scope, cwd);
   await setConfig('gpg.format', cfg.format, scope, cwd);
-  await setConfig('user.signingKey', cfg.key, scope, cwd);
+  // an SSH signing key is a PATH, handed by git to ssh-keygen — on Windows
+  // Git's own (MSYS) ssh-keygen wants forward slashes; native ones take both
+  await setConfig('user.signingKey', cfg.format === 'ssh' ? toShellPath(cfg.key) : cfg.key, scope, cwd);
   if (cfg.format === 'ssh' && askpassScriptPath) {
     await setConfig('gpg.ssh.program', await ensureSignWrapper(askpassScriptPath), scope, cwd);
   } else if (cfg.format === 'openpgp') {

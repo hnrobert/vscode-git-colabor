@@ -7,6 +7,8 @@ import { githubOwnerOfKey } from './githubOwners.js';
 import {
   expandTilde,
   isPrivateKeyFile,
+  lastSeparator,
+  nativeStyle,
   pathCompletions,
   type CompletionRow,
   type DirCache,
@@ -71,7 +73,9 @@ export async function pickKeyFile(opts: {
   const cache: DirCache = new Map();
   const home = homedir();
   const sshDir = join(home, '.ssh');
-  const initial = `${sshDir}/`;
+  // native spelling from the first keystroke (`C:\Users\x\.ssh\` on
+  // Windows), so what the user sees and what they type are one convention
+  const initial = `${sshDir}${nativeStyle.win32 ? '\\' : '/'}`;
 
   // pinned top: candidates (already ranked)
   const seen = new Set<string>();
@@ -181,7 +185,10 @@ export async function pickKeyFile(opts: {
     pick.onDidAccept(async () => {
       const item = pick.activeItems[0];
       if (item?.dirPath) {
-        pick.value = `${item.dirPath}/`; // drills in (onDidChangeValue refreshes)
+        // drills in (onDidChangeValue refreshes), keeping the separator the
+        // user is typing — the LAST one in the input, which may end in a prefix
+        const sepAt = lastSeparator(pick.value, nativeStyle);
+        pick.value = item.dirPath + (sepAt >= 0 ? pick.value.charAt(sepAt) : '/');
         return;
       }
       if (item?.browse) {

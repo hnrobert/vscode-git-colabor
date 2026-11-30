@@ -17,7 +17,7 @@ import { writeFile, chmod as chmodFile } from 'node:fs/promises';
 import { importFromHistory, dispatch } from '../../src/cli/identity.js';
 import { idOf } from '../../src/core/identity/map.js';
 import type { GlobalFlags } from '../../src/cli/parse-args.js';
-import { resolveActive } from '../../src/core/identity/resolve.js';
+import { keyPathFromSshCommand, resolveActive } from '../../src/core/identity/resolve.js';
 
 function git(cwd: string, args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -605,6 +605,33 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     expect(await getConfig('user.name', 'local', root)).toBe('Eve');
     expect(await getConfig('user.email', 'local', root)).toBe('eve@x.com');
 
+    await rm(keyDir, { recursive: true, force: true });
+  });
+
+  it('a key path with a space and a quote in it survives apply, resolution and logout', async () => {
+    // git runs core.sshCommand through a shell: unquoted, this path would be
+    // cut at the space and the quote would end the word — ssh never finds the key
+    const keyDir = await mkdtemp(join(tmpdir(), 'ca-key dir-')); // a space in the directory
+    const keyPath = join(keyDir, "Finn's key"); // …and a quote in the file name
+    spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'finn'], { encoding: 'utf8' });
+    const imp = await importKey(keyPath);
+    const finn = await addIdentity({ name: 'Finn', email: 'finn@x.com' });
+    await setPushKey(idOf(finn.name, finn.email), { path: imp.path, fingerprint: imp.fingerprint });
+
+    await applyIdentity(idOf(finn.name, finn.email), { source: 'cli', cwd: root });
+    const sshCommand = await getConfig('core.sshCommand', 'local', root);
+    // one quoted word — a quote inside it is closed, escaped and reopened (`'\''`)
+    expect(sshCommand).toBe(`ssh -i '${imp.path.replaceAll("'", `'\\''`)}' -o IdentitiesOnly=yes`);
+    expect(keyPathFromSshCommand(sshCommand)).toBe(imp.path);
+
+    // a repo configured like this resolves back to the same identity, binding untouched
+    const resolved = await resolveActive(root);
+    expect(resolved?.identity.email).toBe('finn@x.com');
+    expect((await getKeyBinding(idOf(finn.name, finn.email))).pushKey?.path).toBe(imp.path);
+
+    const r = await logoutIdentity({ source: 'cli', cwd: root, id: idOf(finn.name, finn.email) });
+    expect(r.cleared.sshCommand).toBe(true);
+    expect(await getConfig('core.sshCommand', 'local', root)).toBeUndefined();
     await rm(keyDir, { recursive: true, force: true });
   });
 

@@ -663,7 +663,7 @@ export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise
   // repo-only → clear silently; global → confirm; both → pick scope; none →
   // the plain colabor logout below.
   const repoRoot = deps.git.selectedRepoRoot();
-  const hits = await identityConfigScopes(identity, repoRoot);
+  const hits = await identityConfigScopes(identity, repoRoot, deps.git.gitPath);
   if (hits.length > 0) {
     const scopes = hits.map((h) => h.scope);
     const hasRepo = scopes.includes('repo');
@@ -694,8 +694,8 @@ export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise
       signKeyPath: identity.signKey?.format === 'ssh' ? identity.signKey.path : undefined,
       signGpgKey: identity.signKey?.format === 'openpgp' ? identity.signKey.key : undefined,
     };
-    if (choice === 'repo' || choice === 'both') await clearIdentityConfig('repo', withKeys, repoRoot);
-    if (choice === 'global' || choice === 'both') await clearIdentityConfig('global', withKeys, repoRoot);
+    if (choice === 'repo' || choice === 'both') await clearIdentityConfig('repo', withKeys, repoRoot, deps.git.gitPath);
+    if (choice === 'global' || choice === 'both') await clearIdentityConfig('global', withKeys, repoRoot, deps.git.gitPath);
   }
 
   // logout every session repo — without an explicit cwd the CLI inherits the
