@@ -570,6 +570,18 @@ async function finishIdentity(deps: CommandDeps, name: string, email: string): P
  * User (cross-machine) / Machine (this host) / specific repo (project scope,
  * only visible in that repo). Repo options list the focused repo first.
  */
+/**
+ * Final step of Add Identity: pick where this identity is scoped.
+ *  - VS Code Settings: cross-machine (user settings + the machine store)
+ *  - Machine: this host only (identities.json)
+ *  - Project: no config written — listed in every repo whose history (or git
+ *    config / VS Code memory) already names the identity
+ *  - a folder: Project, with THAT repo reserved — the identity is listed
+ *    there before it has a single commit (`--reserved-repo-add`).
+ *    Additive: history still counts everywhere, so a repo that knows the
+ *    identity shows it regardless.
+ * Repo options list the focused repo first.
+ */
 async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): Promise<void> {
   const focused = deps.git.selectedRepoRoot();
   const roots = deps.git.repoRoots;
@@ -578,9 +590,10 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
   const items: ScopeItem[] = [
     { label: '$(globe) VS Code Settings', description: 'cross-machine — travels with your VS Code profile', scope: 'vscode' },
     { label: '$(vm) Machine', description: 'this host only — stored in identities.json', scope: 'machine' },
+    { label: '$(git-commit) Project', description: 'no config — every repo whose history already names this identity', scope: 'project' },
   ];
 
-  // repo options (divider + focused first, then others)
+  // per-repo options (divider + focused first, then others)
   if (roots.length > 0) {
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     const ordered = focused ? [focused, ...roots.filter((r) => r !== focused)] : roots;
@@ -589,7 +602,7 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
       const short = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
       items.push({
         label: `$(folder) ${short}`,
-        description: root === focused ? 'current repo' : root,
+        description: `${root === focused ? 'current repo' : root} · reserved — listed there before it has commits`,
         scope: 'project',
         repoRoot: root,
       });
@@ -611,12 +624,11 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
       deps.log.info(`identity ${name} scoped to VSCODE`);
     }
   } else if (picked.scope === 'project' && picked.repoRoot) {
-    // lives in THAT folder, and only there: the chosen repo is bound to the
-    // identity (--repo). Plain project scope is a history import — visible
-    // wherever the email turns up in git history, which in a multi-root
-    // workspace can be a DIFFERENT folder, and not the one picked here
-    await run(deps, ['identity', 'set', id, '--scope', 'project', '--repo', picked.repoRoot], { cwd: picked.repoRoot });
-    deps.log.info(`identity ${name} scoped to PROJECT (${picked.repoRoot})`);
+    await run(deps, ['identity', 'set', id, '--scope', 'project', '--reserved-repo-add', picked.repoRoot], { cwd: picked.repoRoot });
+    deps.log.info(`identity ${name} scoped to PROJECT, ${picked.repoRoot} reserved`);
+  } else if (picked.scope === 'project') {
+    await run(deps, ['identity', 'set', id, '--scope', 'project']);
+    deps.log.info(`identity ${name} scoped to PROJECT (history decides where it shows)`);
   } else {
     // machine scope (default)
     await run(deps, ['identity', 'set', id, '--scope', 'machine']);

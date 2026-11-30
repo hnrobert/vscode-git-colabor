@@ -15,12 +15,13 @@ export type Identity = {
   /** where this identity is remembered: machine (identities.json) or project (repo scan) */
   scope?: 'machine' | 'project';
   /**
-   * Canonical top-level paths of the repos a project-scope identity was
-   * ADDED to (`identity set --scope project --repo <path>`): it lives in
-   * those repos only. Absent = history-derived, visible wherever the repo's
-   * committers (or git config / VS Code memory) vouch for the email.
+   * Canonical top-level paths of the RESERVED repos of a project-scope
+   * identity: repos where it is listed even BEFORE it has a commit there
+   * (`identity set --reserved-repo-add <path>`, released again with
+   * `--reserved-repo-remove`). Additive: the history rule below applies
+   * everywhere regardless. Absent = no reserved repo.
    */
-  repos?: string[];
+  reservedRepos?: string[];
   /** true when discovered from git config (auto-enrollment) rather than added by hand */
   fromConfig?: boolean;
   /** this identity's key/signing preferences, carried ON the row (machine scope by construction) */

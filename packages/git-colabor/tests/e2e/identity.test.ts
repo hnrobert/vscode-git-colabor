@@ -333,49 +333,58 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     await rm(keyDir, { recursive: true, force: true });
   });
 
-  it('a project-scope identity added to ONE folder lives there only — not wherever its email turns up elsewhere', async () => {
+  it('a project-scope identity carries explicit, additive reserved repos (--reserved-repo-add / --reserved-repo-remove)', async () => {
     const other = await mkdtemp(join(tmpdir(), 'ca-id-other-'));
     git(other, ['init', '-q']);
     const ctx = { cwd: root, flags: {} as GlobalFlags };
-    const added = await addIdentity({ name: 'Folder Bound', email: 'bound@x.com' });
+    const added = await addIdentity({ name: 'Folder Listed', email: 'listed@x.com' });
     const ref = idOf(added.name, added.email);
-
-    // the extension's "Where should it live?" picker passes the chosen folder
-    const set = await dispatch('set', [ref, '--scope', 'project', '--repo', root, '--json'], ctx);
-    expect(set.ok).toBe(true);
     const canonical = await topLevel(root);
-    expect((await getIdentity(ref)).repos).toEqual([canonical]);
+    const otherRoot = await topLevel(other);
+    const set = (...tokens: string[]) => dispatch('set', [ref, ...tokens, '--json'], ctx);
 
+    // plain project scope writes no repo config at all
+    expect((await set('--scope', 'project')).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
+
+    // --reserved-repo-add implies project scope, stores the canonical top level, and
+    // a repeated or differently spelled path collapses (the extension's
+    // "Where should it live?" folder entries pass the chosen folder)
+    expect((await set('--reserved-repo-add', root, '--reserved-repo-add', `${root}/`)).ok).toBe(true);
+    expect(await getIdentity(ref)).toMatchObject({ scope: 'project', reservedRepos: [canonical] });
+    expect((await set('--reserved-repo-add', other)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toEqual([canonical, otherRoot]);
+
+    // the list is additive, not a restriction: the store-wide status still
+    // lists the identity from every repo (which repos SHOW it is decided
+    // from `reservedRepos` + history by the tree)
     const emails = async (cwd: string): Promise<string[]> =>
       ((await dispatch('status', ['--json'], { cwd, flags: {} as GlobalFlags })).data as { identities: { email: string }[] }).identities.map((i) => i.email);
-    // shows in the status of that folder, whatever its history knows …
-    expect(await emails(root)).toContain('bound@x.com');
-    // … and in no other repo's
-    expect(await emails(other)).not.toContain('bound@x.com');
-    // the store-wide listing still carries it (and says where it lives)
+    expect(await emails(root)).toContain('listed@x.com');
+    expect(await emails(other)).toContain('listed@x.com');
     const ls = await dispatch('ls', ['--json'], ctx);
-    expect(((ls.data as { identities: { email: string; repos: string[] }[] }).identities.find((i) => i.email === 'bound@x.com'))?.repos).toEqual([canonical]);
+    expect(((ls.data as { identities: { email: string; reservedRepos: string[] }[] }).identities.find((i) => i.email === 'listed@x.com'))?.reservedRepos).toEqual([canonical, otherRoot]);
 
-    // adding the same folder again changes nothing; another folder adds on
-    await dispatch('set', [ref, '--scope', 'project', '--repo', join(root, 'sub', '..'), '--json'], ctx);
-    expect((await getIdentity(ref)).repos).toEqual([canonical]);
-    await dispatch('set', [ref, '--scope', 'project', '--repo', other, '--json'], ctx);
-    expect((await getIdentity(ref)).repos).toEqual([canonical, await topLevel(other)]);
-    expect(await emails(other)).toContain('bound@x.com');
+    // --reserved-repo-remove takes any path inside the repo; the last one out leaves project scope behind
+    expect((await set('--reserved-repo-remove', `${root}/`)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toEqual([otherRoot]);
+    expect((await set('--reserved-repo-remove', other)).ok).toBe(true);
+    expect(await getIdentity(ref)).toMatchObject({ scope: 'project' });
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
 
-    // machine scope lives everywhere again — the binding goes
-    const promote = await dispatch('set', [ref, '--scope', 'machine', '--json'], ctx);
-    expect(promote.ok).toBe(true);
-    expect((await getIdentity(ref)).repos).toBeUndefined();
+    // a repo whose folder is gone can still be dropped — by the path it was stored as
+    expect((await set('--reserved-repo-add', other)).ok).toBe(true);
+    await rm(other, { recursive: true, force: true });
+    expect((await set('--reserved-repo-remove', otherRoot)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
 
-    // --repo is a project-scope thing, and it must name a repository
-    const noScope = await dispatch('set', [ref, '--repo', root, '--json'], ctx).catch(() => null);
-    expect(noScope === null || noScope.ok === false).toBe(true);
-    const notARepo = await dispatch('set', [ref, '--scope', 'project', '--repo', join(root, 'nope'), '--json'], ctx).catch(() => null);
+    // the list is a project-scope thing, and an entry must be a repository
+    const machine = await set('--reserved-repo-add', root, '--scope', 'machine').catch(() => null);
+    expect(machine === null || machine.ok === false).toBe(true);
+    const notARepo = await set('--reserved-repo-add', join(root, 'nope')).catch(() => null);
     expect(notARepo === null || notARepo.ok === false).toBe(true);
 
     await removeIdentity(ref);
-    await rm(other, { recursive: true, force: true });
   });
 
   it('apply falls back to key-less when the referenced key file is gone', async () => {

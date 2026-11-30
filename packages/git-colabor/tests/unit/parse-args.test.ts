@@ -53,4 +53,20 @@ describe('parseCommandArgs', () => {
     const p = parseCommandArgs(['--unknown']);
     expect(p.bools.has('--unknown')).toBe(true);
   });
+
+  it('multi value flags keep every occurrence, in order, in both forms', () => {
+    const p = parseCommandArgs(['--reserved-repo-add', '/a', '--reserved-repo-remove=/b', 'ref', '--reserved-repo-add', '/c'], {
+      multiFlags: ['--reserved-repo-add', '--reserved-repo-remove'],
+    });
+    expect(p.multi['--reserved-repo-add']).toEqual(['/a', '/c']);
+    expect(p.multi['--reserved-repo-remove']).toEqual(['/b']);
+    expect(p.positionals).toEqual(['ref']);
+    expect(p.values).toEqual({}); // never mixed into the single-value map
+  });
+
+  it('a multi flag given as a plain value flag keeps the LAST value (unchanged behavior)', () => {
+    const p = parseCommandArgs(['--name', 'A', '--name', 'B'], { valueFlags: ['--name'] });
+    expect(p.values['--name']).toBe('B');
+    expect(p.multi).toEqual({});
+  });
 });

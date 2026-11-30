@@ -55,19 +55,23 @@ export function parseGlobals(argv: string[]): { flags: GlobalFlags; rest: string
   return { flags, rest };
 }
 
-export type CmdSpec = { valueFlags?: string[]; boolFlags?: string[] };
+export type CmdSpec = { valueFlags?: string[]; boolFlags?: string[]; /** value flags that may repeat — every occurrence is kept (in order) */ multiFlags?: string[] };
 export type CmdParsed = {
   positionals: string[];
   values: Record<string, string>;
   bools: Set<string>;
+  /** occurrences of the spec's multiFlags, in order (`--k=v` included) */
+  multi: Record<string, string[]>;
 };
 
 /** Parse a command's tokens into positionals, value-flags (key→value), and boolean flags. */
 export function parseCommandArgs(tokens: string[], spec: CmdSpec = {}): CmdParsed {
   const positionals: string[] = [];
   const values: Record<string, string> = {};
+  const multi: Record<string, string[]> = {};
   const bools = new Set<string>();
   const valueFlags = new Set(spec.valueFlags ?? []);
+  const multiFlags = new Set(spec.multiFlags ?? []);
   const boolFlags = new Set(spec.boolFlags ?? []);
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
@@ -81,12 +85,18 @@ export function parseCommandArgs(tokens: string[], spec: CmdSpec = {}): CmdParse
       const k = tok.slice(0, eq);
       const v = tok.slice(eq + 1);
       if (valueFlags.has(k)) values[k] = v;
+      else if (multiFlags.has(k)) (multi[k] ??= []).push(v);
       else bools.add(k);
       continue;
     }
     if (valueFlags.has(tok)) {
       const v = tokens[++i];
       if (v !== undefined) values[tok] = v;
+      continue;
+    }
+    if (multiFlags.has(tok)) {
+      const v = tokens[++i];
+      if (v !== undefined) (multi[tok] ??= []).push(v);
       continue;
     }
     if (boolFlags.has(tok)) {
@@ -99,5 +109,5 @@ export function parseCommandArgs(tokens: string[], spec: CmdSpec = {}): CmdParse
     }
     positionals.push(tok);
   }
-  return { positionals, values, bools };
+  return { positionals, values, bools, multi };
 }

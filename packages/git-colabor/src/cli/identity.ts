@@ -51,7 +51,8 @@ const ADD_SPEC = {
 const AUDIT_SPEC = { valueFlags: ['--repo', '--since', '--tail'] };
 const APPLY_SPEC = { valueFlags: ['--name', '--email', '--ssh-command', '--source'] };
 const SET_SPEC = {
-  valueFlags: ['--name', '--email', '--key', '--gpg-key', '--sign-key', '--scope', '--alias', '--repo'],
+  valueFlags: ['--name', '--email', '--key', '--gpg-key', '--sign-key', '--scope', '--alias'],
+  multiFlags: ['--reserved-repo-add', '--reserved-repo-remove'],
   boolFlags: ['--no-key', '--no-gpg-key', '--no-sign-key', '--sign-commits', '--no-sign-commits', '--no-alias'],
 };
 const SIGN_SPEC = { valueFlags: [], boolFlags: ['--off'] };
@@ -88,8 +89,8 @@ function identityToJson(i: Identity, defaultId?: string, agentPrints?: Set<strin
       : null,
     fromConfig: !!i.fromConfig,
     scope: i.scope ?? 'machine',
-    /** canonical repo roots a project-scope identity was added to (see Identity.repos) */
-    repos: i.repos ?? [],
+    /** canonical roots of the repos a project-scope identity is RESERVED for (see Identity.reservedRepos) */
+    reservedRepos: i.reservedRepos ?? [],
     isDefault: !!defaultId && ckey(i) === defaultId.toLowerCase(),
     /** the user turned commit signing on for this identity */
     signCommits: !!binding?.signCommits,
@@ -384,9 +385,10 @@ async function rm(p: CmdParsed): Promise<JsonResult> {
   try {
     const identity = await getIdentity(id);
     email = identity.email;
-    // history-derived — hide so re-import cannot resurrect. One ADDED to a
-    // folder (--repo) was put there by hand: removing it needs no hiding
-    wasImported = identity.scope === 'project' && !identity.repos?.length;
+    // history-derived — hide so re-import cannot resurrect. One with a
+    // reserved repo (--reserved-repo-add) was placed by hand: removing it
+    // needs no hiding
+    wasImported = identity.scope === 'project' && !identity.reservedRepos?.length;
   } catch {
     // fall through — removeIdentity reports the not-found error
   }
@@ -403,7 +405,7 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
   const id = p.positionals[0];
   if (!id) {
     throw Errors.usage(
-      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s> [--repo <path>]',
+      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s> | --reserved-repo-add <path> | --reserved-repo-remove <path>',
     );
   }
   await getIdentity(id); // validates existence
@@ -416,21 +418,34 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     const s = p.values['--scope'];
     if (s !== 'machine' && s !== 'project') throw Errors.usage(`--scope must be machine|project, got "${s}"`);
     patch.scope = s;
-    // machine scope lives everywhere — a folder binding left over from a
-    // project-scope spell would hide it from every other repo
-    if (s === 'machine') patch.repos = undefined;
   }
-  if (p.values['--repo']) {
-    // the folder a project-scope identity lives in: there, and only there —
-    // not wherever its email turns up in history (the unbound form). The
-    // extension's "Where should it live?" picker passes the chosen folder.
-    const repo = p.values['--repo'];
-    if (patch.scope !== 'project') throw Errors.usage('--repo names the folder of a --scope project identity — pass both');
-    if (!(await insideWorkTree(repo))) throw Errors.usage(`--repo "${repo}" is not inside a git repository`);
-    // canonical top level — the form `identity status` reports, so the two compare
-    const root = await topLevel(repo);
-    const bound = (await getIdentity(id)).repos ?? [];
-    patch.repos = bound.some((r) => sameRepo(r, root)) ? bound : [...bound, root];
+  // the RESERVED repos of a project-scope identity: ADDITIVE. Nothing is
+  // written unless asked for — a project identity is listed in every repo
+  // whose history knows it anyway; a reserved repo is one where it should
+  // appear before it has a single commit there. (The extension's "Where
+  // should it live?" folder entries pass the chosen folder.)
+  const adds = p.multi['--reserved-repo-add'] ?? [];
+  const removes = p.multi['--reserved-repo-remove'] ?? [];
+  if (adds.length > 0 || removes.length > 0) {
+    if (patch.scope === 'machine') {
+      throw Errors.usage('--reserved-repo-add/--reserved-repo-remove are for project scope — a machine-scope identity is listed in every repo anyway');
+    }
+    patch.scope = 'project'; // reservations only mean something there
+    // canonical top levels — the form `identity status` reports, so the two
+    // compare (a path that cannot even be entered is no repo)
+    const repoOf = async (p: string): Promise<string | undefined> =>
+      (await insideWorkTree(p).catch(() => false)) ? topLevel(p) : undefined;
+    const roots = await Promise.all(adds.map(repoOf));
+    const missing = adds.find((_, i) => roots[i] === undefined);
+    if (missing !== undefined) throw Errors.usage(`--reserved-repo-add "${missing}" is not inside a git repository`);
+    // a repo that is gone can still be released: its path compares as given
+    const gone = await Promise.all(removes.map(async (r) => (await repoOf(r)) ?? r));
+    const current = (await getIdentity(id)).reservedRepos ?? [];
+    const reserved = current.filter((r) => !gone.some((g) => sameRepo(r, g)));
+    for (const root of roots) {
+      if (root !== undefined && !reserved.some((r) => sameRepo(r, root))) reserved.push(root);
+    }
+    patch.reservedRepos = reserved.length > 0 ? reserved : undefined;
   }
   let keyTouched = false;
   if (p.bools.has('--no-key')) {
@@ -641,13 +656,11 @@ async function status(ctx: IdCtx): Promise<JsonResult> {
   const activeId = active ? ckey(active) : undefined;
 
   const hidden = new Set(await listHiddenEmails());
-  // a project identity ADDED to specific folders lives in those repos only —
-  // not wherever its email happens to appear in history (the active one
-  // always shows: what git is doing outranks where the row lives)
-  const livesHere = (i: Identity): boolean =>
-    i.scope !== 'project' || !i.repos?.length || i.repos.some((r) => sameRepo(r, rs.repo));
+  // reserved repos are additive and the tree reads them off each row
+  // (`reservedRepos`): which repos a project identity is listed in is decided
+  // there, where the repo's committers are known too
   const rows = identities
-    .filter((i) => ckey(i) === activeId || (!hidden.has(i.email.toLowerCase()) && livesHere(i)))
+    .filter((i) => ckey(i) === activeId || !hidden.has(i.email.toLowerCase()))
     .map((i) => ({
       ...identityToJson(i, defaultIdentity, prints, i.keyBindings),
       active: ckey(i) === activeId,

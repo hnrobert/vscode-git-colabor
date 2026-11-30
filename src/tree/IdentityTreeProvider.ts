@@ -300,16 +300,31 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   }
 
   /**
+   * Is the current repo a RESERVED repo of this identity (`reservedRepos`,
+   * "Where should it live?" → a folder)? Both sides are
+   * `git rev-parse --show-toplevel` output; separator style (and, on
+   * Windows, case) aside they must compare equal.
+   */
+  private reservedForThisRepo(id: StatusIdentityJson): boolean {
+    const repoKey = (p: string): string => {
+      const k = p.replace(/\\/g, '/').replace(/\/+$/, '');
+      return process.platform === 'win32' ? k.toLowerCase() : k;
+    };
+    const here = this.status?.repo;
+    return here !== null && here !== undefined && !!id.reservedRepos?.some((r) => repoKey(r) === repoKey(here));
+  }
+
+  /**
    * Display priority (what git actually says outranks where the person is
    * remembered): the CURRENT identity (session / highest config in effect) >
    * repo-config identity > global-config identity > "found in vscode memory"
    * > machine store > repo history. Same-email rows collapse into the
-   * highest tier (email = the person). Project-scope rows come in two
-   * kinds: one ADDED to a folder ("Where should it live?") lives in that
-   * repo only — shown there, hidden in every other folder of the workspace
-   * whatever its history knows; an unbound one (a history import) shows
-   * only when its email is in this repo's committer history — except
-   * config-derived rows, which the config file itself vouches for.
+   * highest tier (email = the person). Project-scope rows are repo-bound:
+   * they show when their email is in this repo's committer history (or git
+   * config / VS Code memory vouches for it), OR when this is one of the
+   * identity's RESERVED repos (`reservedRepos` — "Where should it live?" → a
+   * folder, `--reserved-repo-add`), which is only ever ADDITIVE: a repo whose
+   * history knows the identity shows it whatever that list says.
    */
   private filterByPriority(identities: StatusIdentityJson[]): StatusIdentityJson[] {
     const cfg = this.status?.configIdentities;
@@ -317,13 +332,6 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
     const globalCfgId = cfg?.global?.id;
     const repoEmails = new Set(this.historyCandidates.map((c) => c.email.toLowerCase()));
     const inRepo = !!this.status?.inRepo;
-    // both sides are `git rev-parse --show-toplevel` output; separator style
-    // (and, on Windows, case) aside they must compare equal
-    const repoKey = (p: string): string => {
-      const k = p.replace(/\\/g, '/').replace(/\/+$/, '');
-      return process.platform === 'win32' ? k.toLowerCase() : k;
-    };
-    const boundHere = (id: StatusIdentityJson): boolean => !!id.repos?.some((r) => repoKey(r) === repoKey(this.status?.repo ?? ''));
     // VS Code settings memory is cross-repo by definition: an identity
     // remembered there ("found in vscode memory") shows in EVERY repo, even
     // when its store scope is project and the person never committed here
@@ -355,14 +363,12 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
         continue;
       }
       // project-scope rows are repo-bound: WITHOUT a repo they never show at
-      // all; with one, an ADDED-to-a-folder row shows in that folder only,
-      // and a history import only when the repo's committers (or vscode
-      // memory / config tiers below) vouch for it
+      // all; with one, when the repo's committers (or vscode memory / config
+      // tiers below) vouch for them — or when this is a reserved repo of
+      // theirs, before the first commit here
       const isProject = id.scope === 'project';
       const email = id.email.toLowerCase();
-      const here = boundHere(id);
-      if (isProject && id.repos?.length && !here && tier(id) > 2) continue; // lives in another folder
-      if (isProject && !here && tier(id) > 2 && (!inRepo || !repoEmails.has(email)) && !remembered.has(email)) continue;
+      if (isProject && !this.reservedForThisRepo(id) && tier(id) > 2 && (!inRepo || !repoEmails.has(email)) && !remembered.has(email)) continue;
       if (isProject && !inRepo) continue;
       const key = id.sshKeyPath ? `${id.name}|${id.sshKeyPath}|${id.host ?? ''}` : personKey;
       if (seen.has(key) || seen.has(personKey)) continue;
@@ -417,8 +423,8 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
             ? 'found in vscode memory'
             : i.scope === 'machine'
               ? 'found in machine memory'
-              : i.repos?.length
-                ? 'added to this repo'
+              : this.reservedForThisRepo(i)
+                ? 'reserved for this repo'
                 : 'found in repo history';
       const item = new ColaborItem(i.name, i.active ? 'active-identity' : 'identity', {
         description: `${i.alias ? `${i.alias} · ` : ''}${i.email} · ${sourceLabel}${i.isDefault ? ' · default' : ''}${i.disabled ? ' · disabled' : ''}${i.inAgent ? ' · in agent' : ''}${locked ? ' · key locked' : ''}${this.sessionOverride?.id === i.id ? ' · session only' : ''}`,
