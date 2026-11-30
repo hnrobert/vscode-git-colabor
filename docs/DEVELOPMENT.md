@@ -112,7 +112,10 @@ build-scripts/remote-dev.sh install <host> <remote-dir>
 # restart the host's extension hosts (open windows reload the new build) → open the window
 build-scripts/remote-dev.sh logs <host>     # tail the remote extension-host log
 build-scripts/remote-dev.sh status <host>   # is it installed on the server?
+build-scripts/remote-dev.sh dev <host> [remote-dir]   # provision a demo repo, then `install` + open it
 ```
+
+Windows hosts (OpenSSH Server) work with the same commands: the script detects the platform once and runs every remote step as PowerShell there — its shell is cmd.exe, so none of the POSIX applies — with the extension's data dir at `%APPDATA%\git-colabor` and the vsix going over scp/SFTP (Windows OpenSSH stalls on multi-megabyte stdin streams). `logs` on Windows tails the extension's own persisted output-channel log, `exthost<N>\HNRobert.vscode-git-colabor\Git Colabor.log`.
 
 Both `install` arguments are required (no defaults baked in). Re-running `install` redeploys a fresh build; already-open windows on the host pick it up via the extension-host restart (if a window shows the "extension host terminated" toast, click Restart). The manual equivalent: `pnpm package`, then in a Remote-SSH window Extensions → `⋯` → **Install from VSIX…** → choose **Install in SSH: \<host\>** → reload.
 
