@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { WRONG_PASSPHRASE_RE } from './keys.js';
 
 export type LoadKeyOpts = {
   keyPath: string;
@@ -194,7 +195,13 @@ export async function verifyKey(opts: {
     new Promise((resolve) => {
       const child = spawn('ssh-keygen', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
       let err = '';
-      child.stderr.on('data', (d) => (err += d.toString('utf8')));
+      child.stderr.on('data', (d) => {
+        err += d.toString('utf8');
+        // the verdict can land before the exit: Windows' inbox ssh-keygen
+        // reports "incorrect passphrase" and then never exits — the 10 s
+        // timer would turn every wrong passphrase into a 10 s wait
+        if (WRONG_PASSPHRASE_RE.test(err)) child.kill('SIGKILL');
+      });
       const killTimer = setTimeout(() => child.kill('SIGKILL'), 10_000);
       child.on('error', () => {
         clearTimeout(killTimer);

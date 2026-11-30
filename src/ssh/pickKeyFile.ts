@@ -24,7 +24,8 @@ import {
  * else); a bare word searches the default listing through the platform's
  * own fuzzy filter. Candidates (e.g. the identity's own keys) pin to the
  * top and the extras (Browse / Generate / Paste / No SSH key) pin to the
- * bottom of EVERY listing — `alwaysShow` keeps them above the filter. Esc skips.
+ * bottom of EVERY listing — `alwaysShow` keeps them above the filter. The
+ * highlight starts on the first key, never on a directory or an action. Esc skips.
  */
 
 export type KeyFileCandidate = {
@@ -165,7 +166,16 @@ export async function pickKeyFile(opts: {
             : [{ label: `$(error) ${value} — no matches` } as Item, ...extras]),
         ]);
         pick.items = items;
-        pick.activeItems = [rows.length > 0 ? items[pinned.length] : items[items.length - 1]];
+        // Enter lands on the first KEY — that is what the user came for.
+        // Directories lead the listing (the agent's socket dir, old-key
+        // folders…), and Enter on one of those drills in instead of picking.
+        // Nothing to pick → the "no matches" row, never an action row: Enter
+        // on "No SSH key" / "Browse…" would do something nobody asked for
+        const firstKey = rows.find((r) => !!r.keyPath);
+        const active =
+          (firstKey && items.find((i) => i.keyPath === firstKey.keyPath)) ||
+          (rows.length > 0 ? items[pinned.length] : items[0]);
+        pick.activeItems = [active];
         pick.busy = false;
         probeOwners(items);
       })

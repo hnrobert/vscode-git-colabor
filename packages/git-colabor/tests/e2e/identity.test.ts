@@ -314,6 +314,24 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     await rm(keyDir, { recursive: true, force: true });
   });
 
+  it('identity add --key replies with the key facts of the row as it stands (the extension asks for the passphrase off this reply)', async () => {
+    const keyDir = await mkdtemp(join(tmpdir(), 'ca-key-add-'));
+    const keyPath = join(keyDir, 'id_add_enc');
+    spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', 's3cret', '-f', keyPath, '-C', 'add'], { encoding: 'utf8' });
+    const r = await dispatch('add', ['--name', 'AddKey', '--email', 'addkey@x.com', '--key', keyPath, '--json'], {
+      cwd: root,
+      flags: {} as GlobalFlags,
+    });
+    if (!r.ok) throw new Error('add dispatch failed');
+    const identity = (r.data as { identity: { hasKey: boolean; keyEncrypted: boolean; sshKeyPath?: string; sshKeyFingerprint?: string } }).identity;
+    expect(identity.hasKey).toBe(true);
+    expect(identity.keyEncrypted).toBe(true);
+    expect(identity.sshKeyPath).toBe(keyPath);
+    expect(identity.sshKeyFingerprint).toBe(await fingerprintOfFile(keyPath));
+    await removeIdentity(idOf('AddKey', 'addkey@x.com'));
+    await rm(keyDir, { recursive: true, force: true });
+  });
+
   it('apply falls back to key-less when the referenced key file is gone', async () => {
     const keyDir = await mkdtemp(join(tmpdir(), 'ca-key3-'));
     const keyPath = join(keyDir, 'id_gone');

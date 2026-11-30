@@ -71,6 +71,28 @@ export function askpassWrapperScript(node: string, askpassScript: string, platfo
 }
 
 /**
+ * The SSH_ASKPASS shim for the tools this CLI spawns DIRECTLY on Windows
+ * (`ssh-keygen -y`, `ssh-add`): they execve SSH_ASKPASS through
+ * CreateProcessW, which runs only .exe/.cmd/.bat — the inbox ssh-keygen
+ * answers "CreateProcessW failed error:193" for a script path, and no
+ * passphrase ever arrives. A batch file is execve'd fine; it hands the
+ * prompt (`%*`) to Node.
+ *
+ * The file stays ASCII: cmd.exe decodes it in the OEM code page, so a
+ * non-ASCII user name would turn into mojibake — paths under the profile
+ * go through `%USERPROFILE%`, which cmd expands itself. Anything outside
+ * the profile is written as is.
+ */
+export function askpassCmdScript(node: string, askpassScript: string, home: string): string {
+  const portable = (p: string): string => {
+    const native = p.replace(/\//g, '\\');
+    const prefix = `${home.replace(/\//g, '\\').replace(/\\+$/, '')}\\`;
+    return native.toLowerCase().startsWith(prefix.toLowerCase()) ? `%USERPROFILE%\\${native.slice(prefix.length)}` : native;
+  };
+  return `@echo off\r\n"${portable(node)}" "${portable(askpassScript)}" %*\r\n`;
+}
+
+/**
  * The `gpg.ssh.program` script: ssh-keygen with the askpass helper in front
  * (the passphrase comes from the extension's session store), the `-f` key
  * exported for the helper, and Windows path ARGUMENTS converted to forward

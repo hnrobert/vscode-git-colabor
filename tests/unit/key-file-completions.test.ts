@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   pathLike,
@@ -82,6 +83,41 @@ describe('listDirRows', () => {
   it('hidden key files are listed too (keys live in dotfiles)', async () => {
     const rows = await listDirRows(sshDir, new Map());
     expect(rows.some((r) => r.label.includes('.hidden_key'))).toBe(true);
+  });
+});
+
+describe('an ssh-keygen that reports the verdict and then does not exit (Windows’ inbox build)', () => {
+  // a PATH shim standing in for that build — stricter than the real thing:
+  // a plain key answers normally; a wrong passphrase prints the line and then
+  // pretends to SUCCEED (exit 0) a moment later, so a probe that waits for
+  // the exit and reads only the code gets the wrong answer
+  const prevPath = process.env.PATH;
+  let shimDir: string;
+  beforeAll(() => {
+    shimDir = mkdtempSync(join(tmpdir(), 'kp-keygen-'));
+    const shim = [
+      "#!/usr/bin/env node",
+      "const file = process.argv[process.argv.indexOf('-f') + 1];",
+      "if (/id_enc/.test(file)) {",
+      "  process.stderr.write('Load key \"x\": incorrect passphrase supplied to decrypt private key\\n');",
+      "  setTimeout(() => process.exit(0), 1500);",
+      "} else {",
+      "  process.stdout.write('ssh-ed25519 AAAA shim\\n');",
+      "}",
+    ].join('\n');
+    writeFileSync(join(shimDir, 'ssh-keygen'), `${shim}\n`);
+    chmodSync(join(shimDir, 'ssh-keygen'), 0o755);
+    process.env.PATH = `${shimDir}${delimiter}${prevPath}`;
+  });
+  afterAll(() => {
+    process.env.PATH = prevPath;
+    rmSync(shimDir, { recursive: true, force: true });
+  });
+
+  it.runIf(process.platform !== 'win32')('the listing takes the line as the answer — encrypted, whatever the exit says later', async () => {
+    const rows = await listDirRows(sshDir, new Map());
+    expect(rows.find((r) => r.keyPath?.endsWith('id_enc'))?.label).toBe('$(lock) id_enc');
+    expect(rows.find((r) => r.keyPath?.endsWith('id_plain'))?.label).toBe('$(key) id_plain');
   });
 });
 

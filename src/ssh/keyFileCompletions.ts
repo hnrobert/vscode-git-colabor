@@ -1,8 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
+import { spawn } from 'node:child_process';
 
 /**
  * Pure filesystem side of the key picker (no vscode imports — unit-testable):
@@ -83,16 +80,51 @@ const KINDS: Record<string, string> = {
 
 type FileClass = { kind: string; encrypted: boolean | null };
 
-/** OpenSSH-format keys carry no PEM encryption marker — probe with ssh-keygen. */
-async function probeEncrypted(path: string): Promise<boolean | null> {
-  try {
-    await exec('ssh-keygen', ['-y', '-P', '', '-f', path], { timeout: 2000 });
-    return false; // empty passphrase accepted → unencrypted
-  } catch (e) {
-    const err = e as { message?: string; stderr?: string };
-    const msg = `${err.message ?? ''} ${err.stderr ?? ''}`;
-    return /passphrase|incorrect|failed to load|error in libcrypto/i.test(msg) ? true : null;
-  }
+/** What ssh-keygen says for a key it could not open with the empty passphrase. */
+const ENCRYPTED_RE = /passphrase|incorrect|failed to load|error in libcrypto/i;
+const PROBE_TIMEOUT_MS = 2000;
+
+/**
+ * OpenSSH-format keys carry no PEM encryption marker — probe with ssh-keygen:
+ * `-y -P ''` prints the public key and exits 0 for a plain key; an encrypted
+ * one answers "incorrect passphrase supplied to decrypt private key" on
+ * stderr. That line settles it the moment it lands, NOT the exit: Windows'
+ * inbox ssh-keygen reports it and then never exits (the listing would sit
+ * empty for the whole timeout). The timeout stays as the backstop; null
+ * means "no verdict" (ssh-keygen missing, unreadable…) — shown as a key.
+ */
+function probeEncrypted(path: string): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('ssh-keygen', ['-y', '-P', '', '-f', path], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    let msg = '';
+    let settled = false;
+    const done = (v: boolean | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    child.stdout.on('data', () => undefined); // a plain key's public half — drained, never kept
+    child.stderr.on('data', (d: Buffer) => {
+      msg += d.toString('utf8');
+      if (ENCRYPTED_RE.test(msg)) {
+        child.kill('SIGKILL');
+        done(true);
+      }
+    });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      done(null);
+    }, PROBE_TIMEOUT_MS);
+    child.on('error', () => done(null));
+    child.on('close', (code) => done(code === 0 ? false : ENCRYPTED_RE.test(msg) ? true : null));
+  });
 }
 
 async function classifyFile(path: string): Promise<FileClass | undefined> {

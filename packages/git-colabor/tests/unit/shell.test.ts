@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  askpassCmdScript,
   askpassWrapperScript,
   keyPathFromSshCommand,
   samePath,
@@ -111,6 +112,22 @@ describe('wrapper scripts', () => {
     expect(askpassWrapperScript('/opt/Code', '/opt/ext/askpass.cjs', 'linux')).toBe(
       '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "/opt/Code" "/opt/ext/askpass.cjs" "$@"\n',
     );
+  });
+
+  it('the Windows shim for NATIVE tools is a batch file, ASCII whatever the user name', () => {
+    const home = 'C:\\Users\\张三';
+    const script = askpassCmdScript(
+      'C:\\Users\\张三\\.vscode-server\\cli\\servers\\Stable-abc\\server\\node.exe',
+      'C:\\Users\\张三\\.vscode-server\\extensions\\hnrobert.vscode-git-colabor-0.3.0\\resources\\askpass.cjs',
+      home,
+    );
+    // cmd.exe decodes the file in the OEM code page: nothing but ASCII may be in it
+    expect(/^[\x00-\x7F]*$/.test(script)).toBe(true);
+    expect(script).toBe(
+      '@echo off\r\n"%USERPROFILE%\\.vscode-server\\cli\\servers\\Stable-abc\\server\\node.exe" "%USERPROFILE%\\.vscode-server\\extensions\\hnrobert.vscode-git-colabor-0.3.0\\resources\\askpass.cjs" %*\r\n',
+    );
+    // outside the profile the path is written as is (forward slashes are not cmd's)
+    expect(askpassCmdScript('D:/tools/node.exe', 'D:/tools/askpass.cjs', home)).toBe('@echo off\r\n"D:\\tools\\node.exe" "D:\\tools\\askpass.cjs" %*\r\n');
   });
 
   it('the sign wrapper names the askpass helper the same way', () => {

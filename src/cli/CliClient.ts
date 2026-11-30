@@ -15,7 +15,16 @@ export type CliClientDeps = {
    * change (`git.path`).
    */
   gitPath?: () => string | undefined;
+  /**
+   * How long a call may run before the log says it is still going (default
+   * 15 s). The exit line is only written when the CLI closes — a CLI stuck
+   * on a child process leaves no other trace.
+   */
+  slowCallMs?: number;
 };
+
+/** default for {@link CliClientDeps.slowCallMs} */
+export const SLOW_CALL_MS = 15_000;
 
 export type RunOpts = {
   cwd?: string;
@@ -73,17 +82,25 @@ export class CliClient {
       });
       let stdout = '';
       let stderr = '';
+      const key = args.join(' ');
+      const slowMs = this.deps.slowCallMs ?? SLOW_CALL_MS;
+      const slow = setTimeout(() => {
+        this.deps.log?.warn(`cli ${key} still running after ${(slowMs / 1000).toFixed(slowMs % 1000 === 0 ? 0 : 1)} s`);
+      }, slowMs);
+      slow.unref(); // never the thing that keeps a host alive
       child.stdout.on('data', (d) => {
         stdout += d.toString('utf8');
       });
       child.stderr.on('data', (d) => {
         stderr += d.toString('utf8');
       });
-      child.on('error', (err) =>
-        resolve({ ok: false, error: { code: 'SPAWN_FAILED', message: String(err), exitCode: 1 }, data: null }),
-      );
+      child.on('error', (err) => {
+        clearTimeout(slow);
+        resolve({ ok: false, error: { code: 'SPAWN_FAILED', message: String(err), exitCode: 1 }, data: null });
+      });
       child.on('close', (code) => {
-        this.deps.log?.info(`cli ${args.join(' ')} → exit ${code ?? '?'}`);
+        clearTimeout(slow);
+        this.deps.log?.info(`cli ${key} → exit ${code ?? '?'}`);
         if (stderr.trim()) this.deps.log?.info(`cli stderr: ${stderr.trim()}`);
         if (!useJson) {
           resolve({ ok: true, data: { stdout, stderr, exitCode: code ?? 0 } });

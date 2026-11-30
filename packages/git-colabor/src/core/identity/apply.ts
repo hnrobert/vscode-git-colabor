@@ -1,4 +1,5 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setConfig, unsetConfig } from '../git/config.js';
 import { dataDir } from '../paths.js';
@@ -10,7 +11,7 @@ import { keyUsable, fingerprintOfFile } from './keys.js';
 import { disableSigning, writeIdentitySigning } from './sign.js';
 import { discoverSessionBridge } from '../secrets/session-bridge.js';
 import { getEffectiveConfig, getConfig } from '../git/config.js';
-import { askpassWrapperScript, sshCommandFor } from '../git/shell.js';
+import { askpassCmdScript, askpassWrapperScript, sshCommandFor } from '../git/shell.js';
 import type { Identity, Source } from '../types.js';
 
 export type ApplyOpts = {
@@ -112,6 +113,25 @@ export async function ensureAskpassWrapper(askpassScriptPath: string): Promise<s
   }
   await writeFile(wrapperPath, content, { mode: 0o700 });
   await chmod(wrapperPath, 0o700);
+  return wrapperPath;
+}
+
+/**
+ * The Windows twin of that wrapper, for the native tools this CLI spawns
+ * itself (`ssh-keygen -y`, `ssh-add`) — see askpassCmdScript. The `.sh` one
+ * stays what git's shell runs at push time. Content-compared, idempotent.
+ */
+export async function ensureAskpassCmd(askpassScriptPath: string): Promise<string> {
+  const wrapperPath = join(dataDir(), 'askpass-wrapper.cmd');
+  const content = askpassCmdScript(process.execPath, askpassScriptPath, homedir());
+  try {
+    const existing = await readFile(wrapperPath, 'utf8');
+    if (existing === content) return wrapperPath;
+  } catch {
+    // not there yet — write below
+  }
+  await mkdir(dataDir(), { recursive: true });
+  await writeFile(wrapperPath, content);
   return wrapperPath;
 }
 

@@ -26,7 +26,7 @@ What Git Colabor protects, how, and — just as important — what it does **not
 
 - Keys are **referenced, never copied**: `identity add --key <path>` records the absolute source path plus its fingerprint; the file is never modified, moved, or deleted by the tool, and no second copy exists anywhere.
 - Usability is checked at `use` time (`ssh-keygen -lf` must parse it). A broken reference — moved, renamed, rotated, or deleted source — **degrades to a key-less apply**: name/email still switch, `core.sshCommand` is not written, the agent load is skipped, and a `key-missing` warning surfaces. The identity keeps its key reference for when the file returns.
-- Encryption status is probed at import with `ssh-keygen -y -P "" -f <key>`:
+- Encryption status is probed at import with `ssh-keygen -y -P "" -f <key>` — its "incorrect passphrase" line on stderr is the verdict, and the call is time-bounded (Windows' inbox ssh-keygen prints that line and then never exits):
   - encrypted key → `encrypted-key` warning (unlocks via the extension session or an ssh-agent);
   - unencrypted key → `unencrypted-key` warning.
 - Keys are **never auto-loaded** into ssh-agent. `identity use` only reports agent presence; the explicit `identity agent <id>` command loads (tree right-click "Load Key into ssh-agent"), `--remove` unloads, `--verify` proves a session passphrase correct without any agent write.

@@ -20,10 +20,10 @@ import { askSocket } from '../core/secrets/askpass-protocol.js';
 import { discoverSessionBridge, discoverSessionBridges } from '../core/secrets/session-bridge.js';
 import { dataDir as colaborDir } from '../core/paths.js';
 
-/** Fingerprint of a key file via `ssh-keygen -lf`, or undefined. */
+/** Fingerprint of a key file via `ssh-keygen -lf`, or undefined. Bounded — this helper runs inside ssh's own prompt. */
 function fingerprintOf(path: string): string | undefined {
-  const r = spawnSync('ssh-keygen', ['-lf', path], { encoding: 'utf8' });
-  const m = r.stdout.match(/SHA256:[A-Za-z0-9+/=]+/);
+  const r = spawnSync('ssh-keygen', ['-lf', path], { encoding: 'utf8', timeout: 5000 });
+  const m = r.stdout?.match(/SHA256:[A-Za-z0-9+/=]+/);
   return m?.[0];
 }
 

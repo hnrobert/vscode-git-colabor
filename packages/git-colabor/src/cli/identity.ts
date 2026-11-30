@@ -196,7 +196,15 @@ async function agentKey(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     ]);
   }
 
-  const askpassScriptPath = ctx.askpassScriptPath ? await (await import('../core/identity/apply.js')).ensureAskpassWrapper(ctx.askpassScriptPath) : undefined;
+  // what SSH_ASKPASS names for the ssh-keygen/ssh-add spawned HERE: the
+  // shell wrapper, except on Windows where those are native tools that
+  // cannot execve a script (the .cmd shim instead)
+  const wrappers = await import('../core/identity/apply.js');
+  const askpassScriptPath = ctx.askpassScriptPath
+    ? process.platform === 'win32'
+      ? await wrappers.ensureAskpassCmd(ctx.askpassScriptPath)
+      : await wrappers.ensureAskpassWrapper(ctx.askpassScriptPath)
+    : undefined;
   if (verify) {
     try {
       const verified = await verifyKey({ keyPath, fingerprint, askpassScriptPath, socketPath: ctx.socketPath, token: ctx.token });
@@ -312,24 +320,29 @@ async function add(p: CmdParsed): Promise<JsonResult> {
   const warnings: Warning[] = [];
   let encrypted: boolean | null = null;
   const keySource = p.values['--key'];
+  let imported: Awaited<ReturnType<typeof importKey>> | undefined;
   if (keySource) {
     if (!existsSync(keySource)) throw Errors.usage(`key file not found: ${keySource}`);
-    const imp = await importKey(keySource);
-    encrypted = imp.encrypted;
-    if (imp.encrypted) {
+    imported = await importKey(keySource);
+    encrypted = imported.encrypted;
+    if (imported.encrypted) {
       warnings.push({ code: 'encrypted-key', message: 'key is encrypted; it loads via the extension askpass session or an ssh-agent' });
     } else {
       warnings.push({ code: 'unencrypted-key', message: 'key is UNENCRYPTED — anyone who reads the key file can use it. Consider encrypting it.' });
     }
   }
   const identity = await addIdentity({ name, email, host: p.values['--host'] });
+  const id = idOf(identity.name, identity.email);
   // key is a PREFERENCE: record it in the bindings table, apply nothing here
-  if (keySource) {
-    const imp = await importKey(keySource);
-    await setPushKey(idOf(identity.name, identity.email), { path: imp.path, fingerprint: imp.fingerprint, ...(imp.encrypted ? { encrypted: true } : {}) });
+  if (imported) {
+    await setPushKey(id, { path: imported.path, fingerprint: imported.fingerprint, ...(imported.encrypted ? { encrypted: true } : {}) });
   }
-  if (p.bools.has('--default')) await setDefault(idOf(identity.name, identity.email));
-  return ok({ identity: identityToJson(identity, undefined, undefined, identity.keyBindings), encrypted }, warnings);
+  if (p.bools.has('--default')) await setDefault(id);
+  // the row as it stands NOW — addIdentity's object predates the binding
+  // (every store call re-reads the file), and the extension reads the key
+  // facts off this reply to ask for the passphrase right away
+  const current = imported ? await getIdentity(id) : identity;
+  return ok({ identity: identityToJson(current, undefined, undefined, current.keyBindings), encrypted }, warnings);
 }
 
 /**
