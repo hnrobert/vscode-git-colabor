@@ -57,10 +57,11 @@ function resolveRow(map: IdentityMap, ref: string): Identity {
   throw Errors.usage(`identity "${ref}" not found`);
 }
 
-type RawRow = Omit<Identity, 'keyBindings' | 'scope'> & {
+type RawRow = Omit<Identity, 'keyBindings' | 'scope' | 'repos'> & {
   keyBindings?: KeyBinding;
   // legacy shapes read from disk (their extra fields — incl. any stored id — are ignored)
   scope?: string;
+  repos?: unknown;
   imported?: boolean;
   sshKeyPath?: string;
   sshKeyFingerprint?: string;
@@ -87,6 +88,7 @@ function foldRow(rows: Identity[], raw: RawRow): void {
     raw.scope === 'user' || raw.scope === 'vscode'
       ? 'machine'
       : ((raw.scope as Identity['scope']) ?? (raw.imported ? 'project' : 'machine')); // imported ⟺ history ⟺ project scope
+  const repos = Array.isArray(raw.repos) ? raw.repos.filter((r): r is string => typeof r === 'string' && r.trim() !== '') : [];
   const row: Identity = {
     name: raw.name,
     email: raw.email,
@@ -94,6 +96,7 @@ function foldRow(rows: Identity[], raw: RawRow): void {
     ...(raw.host !== undefined ? { host: raw.host } : {}),
     ...(raw.alias !== undefined && raw.alias !== '' ? { alias: raw.alias } : {}),
     ...(scope !== undefined ? { scope } : {}),
+    ...(repos.length > 0 ? { repos } : {}),
     ...(raw.fromConfig !== undefined ? { fromConfig: raw.fromConfig } : {}),
     ...(keyBindings ? { keyBindings } : {}),
   };
@@ -101,6 +104,7 @@ function foldRow(rows: Identity[], raw: RawRow): void {
   if (dup) {
     // exact duplicate (possible in keyed maps) — merge the richer bindings
     dup.keyBindings = { ...(row.keyBindings ?? {}), ...(dup.keyBindings ?? {}) };
+    if (repos.length > 0) dup.repos = [...(dup.repos ?? []), ...repos.filter((r) => !dup.repos?.includes(r))];
     return;
   }
   rows.push(row);
@@ -190,7 +194,7 @@ export async function addIdentity(input: NewIdentity): Promise<Identity> {
  */
 export async function updateIdentity(
   ref: string,
-  patch: Partial<Pick<Identity, 'name' | 'email' | 'scope' | 'host' | 'fromConfig' | 'alias'>>,
+  patch: Partial<Pick<Identity, 'name' | 'email' | 'scope' | 'host' | 'fromConfig' | 'alias' | 'repos'>>,
   opts: { clearAlias?: boolean } = {},
 ): Promise<Identity> {
   const map = await readMap();

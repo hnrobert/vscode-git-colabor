@@ -560,6 +560,9 @@ async function finishIdentity(deps: CommandDeps, name: string, email: string): P
 
   // scope picker — where should this identity live?
   if (data?.identity.id) await pickAndApplyScope(deps, data.identity.id, name);
+  // the tree does not watch the identity store — paint the new row now,
+  // in the folder it was added to
+  await deps.provider?.reload();
 }
 
 /**
@@ -582,7 +585,8 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     const ordered = focused ? [focused, ...roots.filter((r) => r !== focused)] : roots;
     for (const root of ordered) {
-      const short = root.split('/').pop() ?? root;
+      // Windows roots come with backslashes
+      const short = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
       items.push({
         label: `$(folder) ${short}`,
         description: root === focused ? 'current repo' : root,
@@ -607,8 +611,11 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
       deps.log.info(`identity ${name} scoped to VSCODE`);
     }
   } else if (picked.scope === 'project' && picked.repoRoot) {
-    // project scope: identity only visible in that specific repo
-    await run(deps, ['identity', 'set', id, '--scope', 'project']);
+    // lives in THAT folder, and only there: the chosen repo is bound to the
+    // identity (--repo). Plain project scope is a history import — visible
+    // wherever the email turns up in git history, which in a multi-root
+    // workspace can be a DIFFERENT folder, and not the one picked here
+    await run(deps, ['identity', 'set', id, '--scope', 'project', '--repo', picked.repoRoot], { cwd: picked.repoRoot });
     deps.log.info(`identity ${name} scoped to PROJECT (${picked.repoRoot})`);
   } else {
     // machine scope (default)
@@ -823,8 +830,8 @@ export async function forgetIdentity(deps: CommandDeps, item: unknown, scope: 'v
     await setCoAuthorMemory('user', { name: payload.name, email: payload.email }, false);
     deps.log.info(`forgot ${payload.name} <${payload.email}> from VSCODE settings`);
   } else {
-    // demote back to project scope — the identity only shows in repos whose
-    // history contains their commits
+    // demote back to project scope (the unbound, history-import kind) — the
+    // identity only shows in repos whose history contains their commits
     if (payload.id) await run(deps, ['identity', 'set', payload.id, '--scope', 'project']);
     deps.log.info(`forgot ${payload.name} <${payload.email}> from MACHINE scope (demoted to project)`);
   }

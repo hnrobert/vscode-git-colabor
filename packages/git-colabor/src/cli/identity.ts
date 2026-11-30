@@ -29,7 +29,7 @@ import { setCommitSigning, signingStatus } from '../core/identity/sign.js';
 import { logoutIdentity } from '../core/identity/logout.js';
 import { appendAudit, readAudit } from '../core/logging/audit.js';
 import { agentFingerprints, keyInAgent, listAgent, loadKey, removeKey, verifyKey } from '../core/identity/agent.js';
-import { insideWorkTree } from '../core/git/rev.js';
+import { insideWorkTree, sameRepo, topLevel } from '../core/git/rev.js';
 import { repoStatus } from '../core/repo/status.js';
 import { resolveActive } from '../core/identity/resolve.js';
 import { auditLogPath, mapPath } from '../core/paths.js';
@@ -51,7 +51,7 @@ const ADD_SPEC = {
 const AUDIT_SPEC = { valueFlags: ['--repo', '--since', '--tail'] };
 const APPLY_SPEC = { valueFlags: ['--name', '--email', '--ssh-command', '--source'] };
 const SET_SPEC = {
-  valueFlags: ['--name', '--email', '--key', '--gpg-key', '--sign-key', '--scope', '--alias'],
+  valueFlags: ['--name', '--email', '--key', '--gpg-key', '--sign-key', '--scope', '--alias', '--repo'],
   boolFlags: ['--no-key', '--no-gpg-key', '--no-sign-key', '--sign-commits', '--no-sign-commits', '--no-alias'],
 };
 const SIGN_SPEC = { valueFlags: [], boolFlags: ['--off'] };
@@ -88,6 +88,8 @@ function identityToJson(i: Identity, defaultId?: string, agentPrints?: Set<strin
       : null,
     fromConfig: !!i.fromConfig,
     scope: i.scope ?? 'machine',
+    /** canonical repo roots a project-scope identity was added to (see Identity.repos) */
+    repos: i.repos ?? [],
     isDefault: !!defaultId && ckey(i) === defaultId.toLowerCase(),
     /** the user turned commit signing on for this identity */
     signCommits: !!binding?.signCommits,
@@ -382,7 +384,9 @@ async function rm(p: CmdParsed): Promise<JsonResult> {
   try {
     const identity = await getIdentity(id);
     email = identity.email;
-    wasImported = identity.scope === 'project'; // history-derived — hide so re-import cannot resurrect
+    // history-derived — hide so re-import cannot resurrect. One ADDED to a
+    // folder (--repo) was put there by hand: removing it needs no hiding
+    wasImported = identity.scope === 'project' && !identity.repos?.length;
   } catch {
     // fall through — removeIdentity reports the not-found error
   }
@@ -399,7 +403,7 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
   const id = p.positionals[0];
   if (!id) {
     throw Errors.usage(
-      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s>',
+      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s> [--repo <path>]',
     );
   }
   await getIdentity(id); // validates existence
@@ -412,6 +416,21 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     const s = p.values['--scope'];
     if (s !== 'machine' && s !== 'project') throw Errors.usage(`--scope must be machine|project, got "${s}"`);
     patch.scope = s;
+    // machine scope lives everywhere — a folder binding left over from a
+    // project-scope spell would hide it from every other repo
+    if (s === 'machine') patch.repos = undefined;
+  }
+  if (p.values['--repo']) {
+    // the folder a project-scope identity lives in: there, and only there —
+    // not wherever its email turns up in history (the unbound form). The
+    // extension's "Where should it live?" picker passes the chosen folder.
+    const repo = p.values['--repo'];
+    if (patch.scope !== 'project') throw Errors.usage('--repo names the folder of a --scope project identity — pass both');
+    if (!(await insideWorkTree(repo))) throw Errors.usage(`--repo "${repo}" is not inside a git repository`);
+    // canonical top level — the form `identity status` reports, so the two compare
+    const root = await topLevel(repo);
+    const bound = (await getIdentity(id)).repos ?? [];
+    patch.repos = bound.some((r) => sameRepo(r, root)) ? bound : [...bound, root];
   }
   let keyTouched = false;
   if (p.bools.has('--no-key')) {
@@ -622,8 +641,13 @@ async function status(ctx: IdCtx): Promise<JsonResult> {
   const activeId = active ? ckey(active) : undefined;
 
   const hidden = new Set(await listHiddenEmails());
+  // a project identity ADDED to specific folders lives in those repos only —
+  // not wherever its email happens to appear in history (the active one
+  // always shows: what git is doing outranks where the row lives)
+  const livesHere = (i: Identity): boolean =>
+    i.scope !== 'project' || !i.repos?.length || i.repos.some((r) => sameRepo(r, rs.repo));
   const rows = identities
-    .filter((i) => ckey(i) === activeId || !hidden.has(i.email.toLowerCase()))
+    .filter((i) => ckey(i) === activeId || (!hidden.has(i.email.toLowerCase()) && livesHere(i)))
     .map((i) => ({
       ...identityToJson(i, defaultIdentity, prints, i.keyBindings),
       active: ckey(i) === activeId,

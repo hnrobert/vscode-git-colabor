@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { addIdentity, getKeyBinding, hideIdentityEmail, listIdentities, removeIdentity, setPushKey, setSignKey, unhideIdentityEmail, updateIdentity } from '../../src/core/identity/map.js';
+import { addIdentity, getIdentity, getKeyBinding, hideIdentityEmail, listIdentities, removeIdentity, setPushKey, setSignKey, unhideIdentityEmail, updateIdentity } from '../../src/core/identity/map.js';
 import { applyIdentity } from '../../src/core/identity/apply.js';
 import { setCommitSigning, signingStatus } from '../../src/core/identity/sign.js';
 import { logoutIdentity } from '../../src/core/identity/logout.js';
@@ -18,6 +18,7 @@ import { importFromHistory, dispatch } from '../../src/cli/identity.js';
 import { idOf } from '../../src/core/identity/map.js';
 import type { GlobalFlags } from '../../src/cli/parse-args.js';
 import { keyPathFromSshCommand, resolveActive } from '../../src/core/identity/resolve.js';
+import { topLevel } from '../../src/core/git/rev.js';
 
 function git(cwd: string, args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -330,6 +331,51 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     expect(identity.sshKeyFingerprint).toBe(await fingerprintOfFile(keyPath));
     await removeIdentity(idOf('AddKey', 'addkey@x.com'));
     await rm(keyDir, { recursive: true, force: true });
+  });
+
+  it('a project-scope identity added to ONE folder lives there only — not wherever its email turns up elsewhere', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'ca-id-other-'));
+    git(other, ['init', '-q']);
+    const ctx = { cwd: root, flags: {} as GlobalFlags };
+    const added = await addIdentity({ name: 'Folder Bound', email: 'bound@x.com' });
+    const ref = idOf(added.name, added.email);
+
+    // the extension's "Where should it live?" picker passes the chosen folder
+    const set = await dispatch('set', [ref, '--scope', 'project', '--repo', root, '--json'], ctx);
+    expect(set.ok).toBe(true);
+    const canonical = await topLevel(root);
+    expect((await getIdentity(ref)).repos).toEqual([canonical]);
+
+    const emails = async (cwd: string): Promise<string[]> =>
+      ((await dispatch('status', ['--json'], { cwd, flags: {} as GlobalFlags })).data as { identities: { email: string }[] }).identities.map((i) => i.email);
+    // shows in the status of that folder, whatever its history knows …
+    expect(await emails(root)).toContain('bound@x.com');
+    // … and in no other repo's
+    expect(await emails(other)).not.toContain('bound@x.com');
+    // the store-wide listing still carries it (and says where it lives)
+    const ls = await dispatch('ls', ['--json'], ctx);
+    expect(((ls.data as { identities: { email: string; repos: string[] }[] }).identities.find((i) => i.email === 'bound@x.com'))?.repos).toEqual([canonical]);
+
+    // adding the same folder again changes nothing; another folder adds on
+    await dispatch('set', [ref, '--scope', 'project', '--repo', join(root, 'sub', '..'), '--json'], ctx);
+    expect((await getIdentity(ref)).repos).toEqual([canonical]);
+    await dispatch('set', [ref, '--scope', 'project', '--repo', other, '--json'], ctx);
+    expect((await getIdentity(ref)).repos).toEqual([canonical, await topLevel(other)]);
+    expect(await emails(other)).toContain('bound@x.com');
+
+    // machine scope lives everywhere again — the binding goes
+    const promote = await dispatch('set', [ref, '--scope', 'machine', '--json'], ctx);
+    expect(promote.ok).toBe(true);
+    expect((await getIdentity(ref)).repos).toBeUndefined();
+
+    // --repo is a project-scope thing, and it must name a repository
+    const noScope = await dispatch('set', [ref, '--repo', root, '--json'], ctx).catch(() => null);
+    expect(noScope === null || noScope.ok === false).toBe(true);
+    const notARepo = await dispatch('set', [ref, '--scope', 'project', '--repo', join(root, 'nope'), '--json'], ctx).catch(() => null);
+    expect(notARepo === null || notARepo.ok === false).toBe(true);
+
+    await removeIdentity(ref);
+    await rm(other, { recursive: true, force: true });
   });
 
   it('apply falls back to key-less when the referenced key file is gone', async () => {

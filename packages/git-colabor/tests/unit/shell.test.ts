@@ -122,7 +122,7 @@ describe('wrapper scripts', () => {
       home,
     );
     // cmd.exe decodes the file in the OEM code page: nothing but ASCII may be in it
-    expect(/^[\x00-\x7F]*$/.test(script)).toBe(true);
+    expect([...script].every((c) => c.charCodeAt(0) < 128)).toBe(true);
     expect(script).toBe(
       '@echo off\r\n"%USERPROFILE%\\.vscode-server\\cli\\servers\\Stable-abc\\server\\node.exe" "%USERPROFILE%\\.vscode-server\\extensions\\hnrobert.vscode-git-colabor-0.3.0\\resources\\askpass.cjs" %*\r\n',
     );

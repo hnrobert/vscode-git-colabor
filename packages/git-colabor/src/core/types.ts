@@ -14,6 +14,13 @@ export type Identity = {
   host?: string;
   /** where this identity is remembered: machine (identities.json) or project (repo scan) */
   scope?: 'machine' | 'project';
+  /**
+   * Canonical top-level paths of the repos a project-scope identity was
+   * ADDED to (`identity set --scope project --repo <path>`): it lives in
+   * those repos only. Absent = history-derived, visible wherever the repo's
+   * committers (or git config / VS Code memory) vouch for the email.
+   */
+  repos?: string[];
   /** true when discovered from git config (auto-enrollment) rather than added by hand */
   fromConfig?: boolean;
   /** this identity's key/signing preferences, carried ON the row (machine scope by construction) */

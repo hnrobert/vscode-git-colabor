@@ -3,9 +3,22 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppError } from '../../src/core/errors.js';
-import { insideWorkTree } from '../../src/core/git/rev.js';
+import { insideWorkTree, sameRepo } from '../../src/core/git/rev.js';
 
 const started = async (): Promise<unknown> => insideWorkTree(process.cwd()).catch((e: unknown) => e);
+
+describe('sameRepo — the repo key behind a project-scope folder binding', () => {
+  it('separator style and a trailing slash never matter; case only does not on Windows', () => {
+    expect(sameRepo('C:\\Users\\me\\repo', 'C:/Users/me/repo/', 'win32')).toBe(true);
+    expect(sameRepo('C:\\Users\\Me\\Repo', 'c:/users/me/repo', 'win32')).toBe(true);
+    expect(sameRepo('/Users/me/Repo', '/Users/me/repo', 'darwin')).toBe(false); // POSIX paths keep their case
+    expect(sameRepo('/a/b/', '/a/b', 'linux')).toBe(true);
+    expect(sameRepo('/a/b', '/a/b/c', 'linux')).toBe(false);
+    // outside a repo there is nothing to match
+    expect(sameRepo(undefined, '/a')).toBe(false);
+    expect(sameRepo('/a', null)).toBe(false);
+  });
+});
 
 describe('git executable lookup', () => {
   const prev = process.env.GIT_COLABOR_GIT;

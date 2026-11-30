@@ -31,7 +31,7 @@ describe('ensureAskpassCmd — the Windows askpass shim for the native tools', (
     expect(content.startsWith('@echo off\r\n"')).toBe(true);
     expect(content.endsWith('" %*\r\n')).toBe(true);
     expect(content).toContain('askpass.cjs');
-    expect(/^[\x00-\x7F]*$/.test(content)).toBe(true);
+    expect([...content].every((c) => c.charCodeAt(0) < 128)).toBe(true);
     // this Node, whatever it is called (a Node under the profile goes through
     // %USERPROFILE%; the shim is Windows-only, so paths come out cmd-style)
     const win = (p: string): string => p.replace(/\//g, '\\');
