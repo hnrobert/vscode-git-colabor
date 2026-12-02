@@ -11,16 +11,27 @@ export function failFromError(e: unknown): JsonResult {
 
 export type EmitOpts = { json: boolean; human?: (r: JsonResult) => string };
 
-/** Print the result (JSON to stdout, or human text) and exit with the proper code. */
-export function emit(result: JsonResult, opts: EmitOpts): never {
+/**
+ * Print the result (JSON to stdout, or human text) and exit with the proper code.
+ *
+ * The exit happens in the write's flush callback, never right after the
+ * write: `process.exit()` drops whatever libuv is still flushing, and once
+ * the result outgrows the pipe buffer (64 KiB — a big `identity status`) a
+ * reader that is busy for a moment receives the JSON cut off mid-way.
+ * Returns before that exit; callers must not count on it blocking.
+ */
+export function emit(result: JsonResult, opts: EmitOpts): void {
+  const code = result.ok ? 0 : result.error.exitCode;
+  const exitWhenFlushed = (stream: NodeJS.WriteStream, text: string): void => {
+    stream.write(text, () => process.exit(code));
+  };
   if (opts.json) {
-    process.stdout.write(JSON.stringify(result) + '\n');
+    exitWhenFlushed(process.stdout, JSON.stringify(result) + '\n');
   } else if (opts.human) {
     const txt = opts.human(result);
-    if (txt) {
-      const stream = result.ok ? process.stdout : process.stderr;
-      stream.write(txt.endsWith('\n') ? txt : `${txt}\n`);
-    }
+    if (txt) exitWhenFlushed(result.ok ? process.stdout : process.stderr, txt.endsWith('\n') ? txt : `${txt}\n`);
+    else process.exit(code);
+  } else {
+    process.exit(code);
   }
-  process.exit(result.ok ? 0 : result.error.exitCode);
 }

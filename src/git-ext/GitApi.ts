@@ -6,12 +6,19 @@ export type GitRepository = {
   inputBox: { value: string };
 };
 
+/** What vscode.git asks when git needs an https username/password. */
+export type GitCredentialsProvider = {
+  getCredentials(uri: vscode.Uri): vscode.ProviderResult<{ username: string; password: string } | undefined | null>;
+};
+
 type GitApiShape = {
   repositories: GitRepository[];
   onDidOpenRepository: vscode.Event<GitRepository>;
   onDidCloseRepository: vscode.Event<GitRepository>;
   /** the git vscode.git is running: its resolved executable path + version */
   git: { path: string; version: string };
+  /** consulted for every https credential prompt the git it spawns raises */
+  registerCredentialsProvider?: (provider: GitCredentialsProvider) => vscode.Disposable;
 };
 
 /** Bridge to the built-in `vscode.git` extension's published API (v1). */
@@ -93,5 +100,16 @@ export class GitApi {
     const disposables: vscode.Disposable[] = [api.onDidOpenRepository(cb), api.onDidCloseRepository(cb)];
     for (const r of api.repositories) disposables.push(r.ui.onDidChange(cb));
     return { dispose() { disposables.forEach((d) => d.dispose()); } };
+  }
+
+  /**
+   * Answer the https credential prompts of every git vscode.git spawns (the
+   * SCM view's push/pull/fetch — and, through its integrated askpass, git in
+   * the integrated terminal). The same hook the built-in GitHub sign-in
+   * uses; undefined when this vscode.git is too old to offer it.
+   */
+  registerCredentialsProvider(provider: GitCredentialsProvider): vscode.Disposable | undefined {
+    if (!this._api?.registerCredentialsProvider) return undefined;
+    return this._api.registerCredentialsProvider(provider);
   }
 }

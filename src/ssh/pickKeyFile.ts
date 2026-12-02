@@ -87,9 +87,9 @@ export async function pickKeyFile(opts: {
     pinned.push({ label: c.label, description: c.description, detail: c.detail, keyPath: c.path, alwaysShow: true });
   }
   // pinned bottom: the extras, present in EVERY listing
-  const extras: Item[] = [{ label: '$(file) Browse for a key file…', detail: 'pick any private key file on disk', browse: true, alwaysShow: true }];
-  if (opts.generate) extras.push({ label: '$(add) Generate New Key…', detail: 'ed25519 / rsa / ecdsa — directory, file name, comment, optional passphrase', generate: true, alwaysShow: true });
-  if (opts.paste) extras.push({ label: '$(clippy) Paste Private Key…', detail: 'paste an existing private key, choose where to save it', paste: true, alwaysShow: true });
+  const extras: Item[] = [{ label: '$(file) Browse for a key file…', browse: true, alwaysShow: true }];
+  if (opts.generate) extras.push({ label: '$(add) Generate New Key…', generate: true, alwaysShow: true });
+  if (opts.paste) extras.push({ label: '$(clippy) Paste Private Key…', paste: true, alwaysShow: true });
   // one "no key" entry — Esc is the skip (cancel, change nothing)
   if (opts.skip) extras.push({ label: '$(circle-slash) No SSH key', skip: true, alwaysShow: true });
 
@@ -238,6 +238,6 @@ export async function pickKeyFile(opts: {
 }
 
 function warnNotAKey(): undefined {
-  vscode.window.showWarningMessage('Git Colabor: that file does not look like a private key (no PRIVATE KEY header).');
+  vscode.window.showWarningMessage('Git Colabor: that file is not a private key.');
   return undefined;
 }

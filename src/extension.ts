@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, watch, statSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,9 @@ import { registerCommands } from './commands/index.js';
 import { reconcile } from './reconcile/ReconcileController.js';
 import { SessionIdentityController } from './session/SessionIdentity.js';
 import { WindowAlwaysCoAuthors } from './coauthor/WindowAlwaysCoAuthors.js';
+import { HttpsAuthStore } from './https/HttpsAuthStore.js';
+import { registerHttpsAuthProvider } from './commands/httpsAuth.js';
+import { declaredCommands, manifestHash, reloadDecision } from './devReload.js';
 import type { StatusJson } from './types.js';
 
 let askpass: AskpassServer | undefined;
@@ -38,9 +41,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // included) surfaces unchanged.
     promptFor: async (fp) => {
       const pass = await vscode.window.showInputBox({
-        prompt: `SSH key passphrase needed (push in progress) — key ${fp}`,
+        prompt: `SSH key passphrase (push in progress) — key ${fp}`,
         password: true,
-        placeHolder: 'session only · esc to let git handle it',
+        placeHolder: 'Esc lets git handle it',
         ignoreFocusOut: true,
       });
       if (pass && pass.length > 0) {
@@ -87,6 +90,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     !!row.sshKeyFingerprint &&
     !row.inAgent &&
     !sessionPassphrases.has(row.sshKeyFingerprint);
+  // HTTPS credentials per identity: tokens in VS Code's secret storage (or
+  // this window's memory), never in a config file — on an https remote the
+  // row's green mark follows them instead of the SSH key
+  const httpsAuth = new HttpsAuthStore(context.secrets);
+  await httpsAuth.init();
+  httpsAuth.onChange = () => provider.refresh();
+  provider.httpsAuth = httpsAuth;
   context.subscriptions.push(vscode.window.createTreeView('gitColabor.identitiesView', { treeDataProvider: provider }));
   context.subscriptions.push({ dispose() { provider.dispose(); } }); // drops any pending reload retry
 
@@ -147,14 +157,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }, 1500);
   context.subscriptions.push({ dispose() { clearInterval(inputPoll); } });
 
-  // Dev loop: `build-scripts/remote-dev.sh` rewrites <dataDir>/dev-reload after
-  // installing a fresh build; the marker content is the sha256 of the NEW
-  // package.json. Matching our own package.json means a code-only deploy
-  // (commands/menus unchanged) → restart just the extension host (cheap — the
-  // git extension and UI survive); a mismatch means new contributions → FULL
-  // window reload. The baseline is seeded once at activation, so a stale
-  // marker never reloads on startup — but any later change (including the
-  // marker first appearing) does.
+  // Dev loop: `build-scripts/local-dev.sh` / `remote-dev.sh` rewrite
+  // <dataDir>/dev-reload after installing a build; the marker is the sha256
+  // of the NEW package.json (canonical JSON — see devReload.ts). It is
+  // compared with the manifest VS Code registered for THIS window — the one
+  // its menus and commands come from. Equal means a code-only deploy →
+  // restart just the extension host (cheap — the git extension and UI
+  // survive); anything else needs a FULL window reload. The baseline is
+  // seeded once at activation, so a stale marker never reloads on startup —
+  // but any later change (including the marker first appearing) does.
   const reloadMarker = join(colaborDir(), 'dev-reload');
   const markerMtime = (): number | undefined => {
     try {
@@ -170,30 +181,44 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return undefined;
     }
   };
-  const ownPackageHash = (): string | undefined => {
-    try {
-      return createHash('sha256').update(readFileSync(join(context.extensionPath, 'package.json'))).digest('hex');
-    } catch {
-      return undefined;
-    }
-  };
   let lastMarker = markerMtime();
   const reloadPoll = setInterval(() => {
     const mtime = markerMtime();
     if (mtime === lastMarker) return;
     lastMarker = mtime;
-    const want = markerHash();
-    if (want && want === ownPackageHash()) {
-      logger.info('dev-reload marker changed (code-only) — restarting extension host');
-      void vscode.commands.executeCommand('workbench.action.restartExtensionHost');
-    } else {
-      logger.info('dev-reload marker changed — reloading window');
-      void vscode.commands.executeCommand('workbench.action.reloadWindow');
-    }
+    void (async () => {
+      const running = manifestHash(vscode.extensions.getExtension(context.extension.id)?.packageJSON);
+      // the installed manifest is what the marker was made from; every command
+      // it declares must be registered in this window for a code-only restart
+      const declared = declaredCommands(readFileSync(join(context.extensionPath, 'package.json'), 'utf8'));
+      const registered = new Set(await vscode.commands.getCommands(true));
+      if (reloadDecision(markerHash(), running, declared, registered) === 'restart') {
+        logger.info('dev-reload marker changed (code-only) — restarting extension host');
+        void vscode.commands.executeCommand('workbench.action.restartExtensionHost');
+      } else {
+        logger.info('dev-reload marker changed — reloading window');
+        void vscode.commands.executeCommand('workbench.action.reloadWindow');
+      }
+    })().catch((e: unknown) => logger.warn(`dev-reload decision failed: ${e instanceof Error ? e.message : String(e)}`));
   }, 2000);
   context.subscriptions.push({ dispose() { clearInterval(reloadPoll); } });
 
-  registerCommands(context, { cli, git, session: sessionCtl, log: logger, provider, sessionPassphrases, windowAlways });
+  registerCommands(context, { cli, git, session: sessionCtl, log: logger, provider, sessionPassphrases, windowAlways, httpsAuth });
+
+  // the active identity's HTTPS credentials answer every https prompt of the
+  // git vscode.git spawns; wired the moment the API is there (see wireGitEvents)
+  let httpsProviderRegistered = false;
+  const registerHttpsProvider = (): void => {
+    if (httpsProviderRegistered) return;
+    const d = registerHttpsAuthProvider(git, httpsAuth, () => sessionCtl.get()?.id ?? provider.current?.activeIdentity?.id);
+    if (!d) {
+      logger.warn('vscode.git offers no credential provider hook — HTTPS identities will not be handed to git');
+      return;
+    }
+    httpsProviderRegistered = true;
+    context.subscriptions.push(d);
+    logger.info('HTTPS credential provider registered with vscode.git');
+  };
 
   // refresh = re-seed state watchers (one per open repo) + reload the tree.
   // The watch-set key includes the postCommitSolo flag so toggling that
@@ -337,6 +362,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let gitTimer: NodeJS.Timeout | undefined;
   const wireGitEvents = (): void => {
     gitSub?.dispose();
+    registerHttpsProvider();
     gitSub = git.subscribe(() => {
       if (gitTimer) clearTimeout(gitTimer);
       gitTimer = setTimeout(() => {
@@ -480,7 +506,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const pass = await vscode.window.showInputBox({
       prompt: `Passphrase for ${active.name}'s key ${fp}`,
       password: true,
-      placeHolder: 'session only',
     });
     if (pass === undefined || !status?.repo) {
       // This is a PASSIVE prompt (window opened / status refreshed) — unlike

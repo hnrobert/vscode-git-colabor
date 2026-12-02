@@ -329,7 +329,7 @@ async function add(p: CmdParsed): Promise<JsonResult> {
     imported = await importKey(keySource);
     encrypted = imported.encrypted;
     if (imported.encrypted) {
-      warnings.push({ code: 'encrypted-key', message: 'key is encrypted; it loads via the extension askpass session or an ssh-agent' });
+      warnings.push({ code: 'encrypted-key', message: 'key is encrypted' });
     } else {
       warnings.push({ code: 'unencrypted-key', message: 'key is UNENCRYPTED — anyone who reads the key file can use it. Consider encrypting it.' });
     }
@@ -459,7 +459,7 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     await setPushKey(id, { path: imp.path, fingerprint: imp.fingerprint, ...(imp.encrypted ? { encrypted: true } : {}) });
     keyTouched = true;
     if (imp.encrypted) {
-      warnings.push({ code: 'encrypted-key', message: 'key is encrypted; it loads via the extension askpass session or an ssh-agent' });
+      warnings.push({ code: 'encrypted-key', message: 'key is encrypted' });
     }
   }
   if (p.bools.has('--no-gpg-key') || p.bools.has('--no-sign-key')) {
@@ -496,7 +496,7 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     await setSignKey(id, { format: 'ssh', path: imp.path, fingerprint: imp.fingerprint, ...(imp.encrypted ? { encrypted: true } : {}) });
     keyTouched = true;
     if (imp.encrypted) {
-      warnings.push({ code: 'encrypted-key', message: 'sign key is encrypted; it signs via the extension askpass session or an ssh-agent' });
+      warnings.push({ code: 'encrypted-key', message: 'sign key is encrypted' });
     }
   }
   if (p.bools.has('--sign-commits')) {
@@ -669,6 +669,9 @@ async function status(ctx: IdCtx): Promise<JsonResult> {
   return ok({
     repo: rs.repo,
     inRepo: rs.inRepo,
+    // where a push goes and what authenticates it: `transport` ssh → the
+    // identity's key, https/http → its stored credentials, for `host`
+    remote: rs.remote,
     // what `git commit` will actually do here, and which scope decides it
     signing: await signingStatus(ctx.cwd),
     activeIdentity: active ? identityToJson(active, defaultIdentity, prints, active.keyBindings) : null,

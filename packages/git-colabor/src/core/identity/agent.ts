@@ -124,7 +124,7 @@ export async function loadKey(opts: LoadKeyOpts): Promise<LoadResult> {
       return {
         loaded: true,
         via: 'keygen-verify',
-        message: 'passphrase verified, but no ssh-agent is available — the key is not loaded into an agent; it will unlock at ssh time via SSH_ASKPASS',
+        message: 'passphrase verified; there is no ssh-agent here, so the key is used directly when pushing',
       };
     }
     return { loaded: false, via: 'askpass', message: 'passphrase rejected' };

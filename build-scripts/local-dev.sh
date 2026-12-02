@@ -7,8 +7,9 @@
 # just the extension host, a mismatch forces a full window reload for new
 # menu/command contributions) → verify from the extension-host logs.
 #
-# The marker content is the sha256 of the INSTALLED package.json (same
-# contract as remote-dev.sh): matching our own package.json = code-only.
+# The marker content is the sha256 of the INSTALLED package.json as canonical
+# JSON (same contract as remote-dev.sh): matching the manifest VS Code
+# registered for a window = code-only.
 #
 # Usage:
 #   build-scripts/local-dev.sh          # full loop (default)
@@ -20,6 +21,16 @@ cd "$(dirname "$0")/.."
 
 FAST=0
 [ "${1:-}" = "--fast" ] && FAST=1
+
+# sha256 of a package.json as CANONICAL JSON — the form the running extension
+# hashes the manifest VS Code registered for its window (src/devReload.ts).
+# Not the raw file: after a reinstall the file on disk is already the NEW one,
+# so hashing it made every deploy look code-only and new menus never reached
+# an open window.
+manifest_hash() {
+  node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))))' "$1" \
+    | shasum -a 256 | cut -d' ' -f1
+}
 
 echo "==> build"
 if [ "$FAST" -eq 0 ]; then
@@ -46,7 +57,7 @@ fi
 echo "    $EXT_DIR"
 
 echo "==> dev-reload marker"
-HASH="$(shasum -a 256 "$EXT_DIR/package.json" | awk '{print $1}')"
+HASH="$(manifest_hash "$EXT_DIR/package.json")"
 MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/git-colabor/dev-reload"
 mkdir -p "$(dirname "$MARKER")"
 printf '%s' "$HASH" > "$MARKER"

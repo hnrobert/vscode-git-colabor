@@ -7,9 +7,10 @@ What Git Colabor protects, how, and — just as important — what it does **not
 **Assets (in order of sensitivity):**
 
 1. SSH private keys (referenced in place — never copied)
-2. Key passphrases (session memory ↔ `ssh-add`, via the askpass bridge)
-3. Repo identity state and backups (integrity, not confidentiality)
-4. The audit trail (integrity)
+2. HTTPS passwords / personal access tokens (VS Code secret storage or session memory → vscode.git's credential-provider hook — §3.1)
+3. Key passphrases (session memory ↔ `ssh-add`, via the askpass bridge)
+4. Repo identity state and backups (integrity, not confidentiality)
+5. The audit trail (integrity)
 
 **Adversaries the design targets:**
 
@@ -45,6 +46,20 @@ Resolution order when loading a key (each step falls through on failure):
 
 Pure-CLI context (no extension session): the tool does not store or forward passphrases at all. Either the key is already in ssh-agent, or every push prompts on the tty — `identity use` prints an `agent-reminder` pointing at `ssh-add <key>`.
 
+### 3.1 HTTPS credentials
+
+The token for an `https` remote is the user's call, asked when it is entered (*Add / Change HTTPS Auth Credentials…*):
+
+| Choice | Where the token lives | Survives reload |
+| --- | --- | --- |
+| **Remember** | VS Code `SecretStorage` — encrypted by the OS keychain (Electron safeStorage: Keychain / DPAPI / keyring); stored on the **client** machine even in a Remote-SSH window; not synced | yes |
+| **Session only** | the window's memory, like passphrases | no — typed again at the next push |
+| **Never store** | nowhere; typed at every prompt | no |
+
+The username, host and choice are not secret and always survive. Whatever the choice, the token is **never** written to `identities.json`, a git config, `~/.git-credentials` or a remote URL, never appears on `argv`, and is never logged. It reaches git only as the answer to vscode.git's credential-provider hook — in memory, inside VS Code — for the **active** identity and only for the recorded host; any other prompt falls through to VS Code's own.
+
+What this does **not** control: after a successful push git itself hands the credentials it used to whatever `credential.helper` the user configured (`approve`), as it does for VS Code's built-in GitHub sign-in — a keychain helper may therefore remember the token outside this extension. Use *Never store* on machines where that matters, or a `credential.helper` that does not persist.
+
 GPG commit signing never touches a passphrase either: the tool only records *which* key to sign with (`user.signingKey` = the key's fingerprint) and lists secret keys via `gpg --list-secret-keys --with-colons` (public metadata only). Unlocking stays with git → `gpg.program` → gpg-agent / pinentry.
 
 ## 4. The askpass bridge protocol
@@ -75,6 +90,7 @@ Honest boundaries:
 3. **Audit log integrity** is mode-bit protection only — no signing or tamper-evidence. An attacker with your UID can edit history.
 4. **ssh-agent residency:** once you load a key into ssh-agent (the manual `identity agent` path), the decrypted key lives in the agent's memory until removed — that is ssh-agent's trust model, not this tool's.
 5. **`--json` output goes to stdout** like any CLI; if you pipe it into shared logs, that's your channel to secure. The envelope never contains key material or passphrases.
+6. **Remembered HTTPS tokens** are protected by VS Code's secret storage — its OS-keychain trust model, not this tool's — and git's own `credential.helper` may still store a token that authenticated a push (§3.1).
 
 ## 7. Reporting
 

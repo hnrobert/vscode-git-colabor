@@ -18,6 +18,8 @@ export type CommandDeps = {
   sessionPassphrases: Map<string, string>;
   /** window-scoped always-co-authors (every repo in this window) */
   windowAlways: import('../coauthor/WindowAlwaysCoAuthors.js').WindowAlwaysCoAuthors;
+  /** HTTPS credentials per identity (username/host/mode; tokens in VS Code's secret storage or memory) */
+  httpsAuth?: import('../https/HttpsAuthStore.js').HttpsAuthStore;
 };
 
 /**
@@ -80,7 +82,7 @@ export async function pickIdentity(deps: CommandDeps, placeholder: string): Prom
 export async function pickPrivateKey(allowClear = false, deps?: CommandDeps): Promise<string | null | undefined> {
   const pick = await pickKeyFile({
     title: 'SSH private key',
-    placeHolder: 'Pick a key, type a path (autocompletes), or browse ~/.ssh — Esc to skip',
+    placeHolder: 'Pick a key',
     generate: true,
     paste: true,
     skip: true,

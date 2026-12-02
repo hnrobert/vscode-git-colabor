@@ -6,6 +6,7 @@ import { parseCoAuthors } from '../scm/trailers.js';
 import { coAuthorMemoryScopeMap } from '../config.js';
 import type { CliClient } from '../cli/CliClient.js';
 import type { GitApi } from '../git-ext/GitApi.js';
+import { hostMatches, type HttpsAuthRecord } from '../https/HttpsAuthStore.js';
 import {
   describeSigning,
   overlayWindowSigning,
@@ -55,6 +56,9 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   /** set at activation: is this identity's encrypted key locked (no agent copy,
    *  no banked passphrase)? The ACTIVE row swaps ✓ for a green warning. */
   keyLocked?: (row: StatusIdentityJson) => boolean;
+  /** set at activation: each identity's HTTPS credentials (username/host/mode
+   *  + whether a token is on hand) — what green means on an https remote */
+  httpsAuth?: { get(id: string): HttpsAuthRecord | undefined; ready(id: string, host: string | null | undefined): boolean };
   /** fired after each reload with the latest status (for status bar / SCM sync) */
   readonly onDidReload = new vscode.EventEmitter<StatusJson | undefined>();
   /** most recent status (for the status bar) */
@@ -405,9 +409,21 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
       const signingWithThisKey = signsSsh || signsGpg;
       // the active row is a plain CHECK; when its encrypted key is locked
       // (passphrase skipped) it becomes a GREEN WARNING instead — click the
-      // row to re-enter. Green otherwise means ONLY "has an SSH auth key".
+      // row to re-enter. Green otherwise means "ready to push as this
+      // identity over THIS repo's transport": the SSH key on an ssh remote,
+      // HTTPS credentials for the remote's host on an https one.
       const locked = i.active && this.keyLocked?.(i) === true;
       const icon = locked ? 'warning' : i.active ? 'check' : 'account';
+      const remote = s.remote;
+      const httpsTransport = remote?.transport === 'https' || remote?.transport === 'http';
+      const https = this.httpsAuth?.get(i.id);
+      const httpsReady = !!https && this.httpsAuth?.ready(i.id, remote?.host) === true;
+      const green = locked || (httpsTransport ? httpsReady : i.hasKey);
+      const httpsNote = !https
+        ? ''
+        : ` · https ${https.username}@${https.host || '*'}${
+            httpsReady ? '' : !hostMatches(https.host, remote?.host) ? ' (other host)' : ' (asks on push)'
+          }`;
       // source label reflects where this identity was found — git config
       // scopes outrank every memory: the config file itself vouches for the
       // person, and the row's Unset actions target exactly that file
@@ -427,10 +443,10 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
                 ? 'reserved for this repo'
                 : 'found in repo history';
       const item = new ColaborItem(i.name, i.active ? 'active-identity' : 'identity', {
-        description: `${i.alias ? `${i.alias} · ` : ''}${i.email} · ${sourceLabel}${i.isDefault ? ' · default' : ''}${i.disabled ? ' · disabled' : ''}${i.inAgent ? ' · in agent' : ''}${locked ? ' · key locked' : ''}${this.sessionOverride?.id === i.id ? ' · session only' : ''}`,
-        tooltip: `${i.name} <${i.email}>${i.alias ? ` — ${i.alias}` : ''}${i.sshKeyPath ? `\n${i.sshKeyPath}${i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}` : i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}${i.active ? '\n(active)' : ''}${signingWithThisKey ? '\n(signing commits)' : ''}${i.inAgent ? '\n(key in ssh-agent)' : ''}\n(${sourceLabel})${isRepoCfg ? "\n(named by this repo's git config)" : ''}${isGlobalCfg ? '\n(named by the global git config)' : ''}${i.disabled ? '\n(disabled — click to retry with a passphrase)' : ''}${locked ? '\n(⚠ key locked — click the row to enter its passphrase)' : ''}`,
+        description: `${i.alias ? `${i.alias} · ` : ''}${i.email} · ${sourceLabel}${i.isDefault ? ' · default' : ''}${i.disabled ? ' · disabled' : ''}${i.inAgent ? ' · in agent' : ''}${locked ? ' · key locked' : ''}${httpsNote}${this.sessionOverride?.id === i.id ? ' · session only' : ''}`,
+        tooltip: `${i.name} <${i.email}>${i.alias ? ` — ${i.alias}` : ''}${i.sshKeyPath ? `\n${i.sshKeyPath}${i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}` : i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}${i.active ? '\n(active)' : ''}${signingWithThisKey ? '\n(signing commits)' : ''}${i.inAgent ? '\n(key in ssh-agent)' : ''}${https ? `\nHTTPS auth: ${https.username}@${https.host || 'any host'}` : ''}\n(${sourceLabel})${isRepoCfg ? "\n(named by this repo's git config)" : ''}${isGlobalCfg ? '\n(named by the global git config)' : ''}${i.disabled ? '\n(disabled — click to retry with a passphrase)' : ''}${locked ? '\n(⚠ key locked — click the row to enter its passphrase)' : ''}`,
         icon,
-        iconColor: locked || i.hasKey ? 'gitDecoration.addedResourceForeground' : undefined,
+        iconColor: green ? 'gitDecoration.addedResourceForeground' : undefined,
         payload: { id: i.id, name: i.name, email: i.email },
       });
       // contextValue bits drive the right-click menus: -rv = remembered in
@@ -441,7 +457,7 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
       // ssh-agent, -cr/-cg = named by the repo-local / global git config
       // (drives the Unset-in-config menu items), -ss = commits sign with
       // this identity's AUTH key, -sk = with its BOUND sign key
-      // (keyBindings), -sg = with its GPG key
+      // (keyBindings), -sg = with its GPG key, -h = HTTPS credentials recorded
       const rememberedInVSCode = saved.user;
       const isMachineScope = i.scope === 'machine';
       item.contextValue =
@@ -449,6 +465,7 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
         (rememberedInVSCode ? '-rv' : '') +
         (isMachineScope ? '-rm' : '') +
         (i.hasKey ? '-k' : '') +
+        (https ? '-h' : '') +
         (i.inAgent ? '-a' : '') +
         (isRepoCfg ? '-cr' : '') +
         (isGlobalCfg ? '-cg' : '') +

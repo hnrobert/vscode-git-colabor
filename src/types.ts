@@ -84,10 +84,24 @@ export type StatusIdentityJson = IdentityJson & {
 /** Which identity a git-config SCOPE names (both user.name and user.email set there). */
 export type ConfigIdentityJson = { name: string; email: string; id: string };
 
+/**
+ * The remote a push goes to, and what authenticates it: `ssh` → the
+ * identity's key, `https`/`http` → its stored credentials for `host`.
+ */
+export type RemoteJson = {
+  name: string;
+  url: string;
+  transport: 'ssh' | 'https' | 'http' | 'git' | 'other';
+  /** lower-cased host without a port; null for a local path */
+  host: string | null;
+};
+
 /** Shape of `git colabor identity status --json` data. */
 export type StatusJson = {
   repo: string | null;
   inRepo: boolean;
+  /** null without a remote */
+  remote?: RemoteJson | null;
   heldBy: HeldByJson | null;
   signing: SigningJson;
   activeIdentity: IdentityJson | null;

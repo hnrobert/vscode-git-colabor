@@ -127,7 +127,7 @@ export async function unsetRepoConfig(deps: CommandDeps, item?: unknown): Promis
   vscode.window.showInformationMessage(
     r.cleared.identityLayer
       ? `Git Colabor: removed "${identity.name}" from the repo git config.`
-      : `Git Colabor: "${identity.name}" was not set in this repo's git config (nothing removed).`,
+      : `Git Colabor: "${identity.name}" was not set in this repo's git config.`,
   );
   await deps.provider?.reload();
 }
@@ -145,7 +145,7 @@ export async function unsetGlobalConfig(deps: CommandDeps, item?: unknown): Prom
   vscode.window.showInformationMessage(
     r.cleared.identityLayer
       ? `Git Colabor: removed "${identity.name}" from the global git config.`
-      : `Git Colabor: "${identity.name}" was not set in the global git config (nothing removed).`,
+      : `Git Colabor: "${identity.name}" was not set in the global git config.`,
   );
   await deps.provider?.reload();
 }
@@ -182,7 +182,7 @@ async function applySessionIdentity(deps: CommandDeps, id: string): Promise<void
     const pass = await vscode.window.showInputBox({
       prompt: `Passphrase for key ${identity.sshKeyFingerprint}`,
       password: true,
-      placeHolder: keyPromptCancel() === 'degrade' ? 'esc to apply WITHOUT the key' : 'session only',
+      placeHolder: keyPromptCancel() === 'degrade' ? 'Esc applies the identity without the key' : undefined,
     });
     if (pass === undefined || pass === '') {
       if (keyPromptCancel() === 'cancel') return; // abort — nothing applied
@@ -198,7 +198,7 @@ async function applySessionIdentity(deps: CommandDeps, id: string): Promise<void
         deps.sessionPassphrases.delete(identity.sshKeyFingerprint);
         // wrong passphrase re-prompts once; a second failure follows the setting
         const retry = await vscode.window.showInputBox({
-          prompt: `Wrong passphrase${reason ? '' : ''} — retry for key ${identity.sshKeyFingerprint}${reason ? ` (${reason})` : ''}`,
+          prompt: `Wrong passphrase — retry for key ${identity.sshKeyFingerprint}${reason ? ` (${reason})` : ''}`,
           password: true,
         });
         if (retry === undefined || retry === '') {
@@ -242,8 +242,8 @@ async function applySessionIdentity(deps: CommandDeps, id: string): Promise<void
   }
   vscode.window.showInformationMessage(
     degraded
-      ? `Git Colabor: "${identity.name}" applied WITHOUT its key (passphrase not entered — click the row to retry).`
-      : `Git Colabor: "${identity.name}" applies to THIS WINDOW only. Right-click → "Use & write git repo config" for every window.`,
+      ? `Git Colabor: "${identity.name}" applied without its key — click the row to enter its passphrase.`
+      : `Git Colabor: "${identity.name}" applies to this window.`,
   );
   // a keyed identity may still inherit a foreign signing key — reconcile it
   // per the same setting (auto: rebind; warn: ask)
@@ -311,7 +311,6 @@ async function applyUse(deps: CommandDeps, id: string, opts: { scope: 'local' | 
       const pass = await vscode.window.showInputBox({
         prompt: `Passphrase for key ${fp}`,
         password: true,
-        placeHolder: 'session only',
       });
       if (pass === undefined) {
         failedRepos.push(root ?? 'global');
@@ -333,7 +332,7 @@ async function applyUse(deps: CommandDeps, id: string, opts: { scope: 'local' | 
 
   if (failedRepos.length > 0) {
     vscode.window.showWarningMessage(
-      `Git Colabor: passphrase not given — "${failedRepos.join(', ')}" applied WITHOUT the key. Use the identity again to retry.`,
+      `Git Colabor: passphrase not given — "${failedRepos.join(', ')}" applied without its key. Use the identity again to retry.`,
     );
   }
   if (conflicts.length > 0) {
@@ -343,8 +342,8 @@ async function applyUse(deps: CommandDeps, id: string, opts: { scope: 'local' | 
   if (failedRepos.length === 0) {
     vscode.window.showInformationMessage(
       global
-        ? `Git Colabor: "${identityName}" written to the GLOBAL git config (machine-wide default).`
-        : `Git Colabor: "${identityName}" written to the repo git config — every window and terminal.`,
+        ? `Git Colabor: "${identityName}" written to the global git config.`
+        : `Git Colabor: "${identityName}" written to the repo git config.`,
     );
     await deps.provider?.reload();
     // a config write can leave commits signed with a key that is not the new
@@ -377,7 +376,6 @@ export async function toggleAgentKey(deps: CommandDeps, item: unknown, action: '
     const pass = await vscode.window.showInputBox({
       prompt: `Passphrase for key ${identity.sshKeyFingerprint}`,
       password: true,
-      placeHolder: 'session only',
     });
     if (pass === undefined) return;
     deps.sessionPassphrases.set(identity.sshKeyFingerprint, pass);
@@ -389,7 +387,7 @@ export async function toggleAgentKey(deps: CommandDeps, item: unknown, action: '
   if (!data) return;
   if (action === 'load') {
     if (data.inAgent) {
-      vscode.window.showInformationMessage(`Git Colabor: key loaded into ssh-agent (${identity.sshKeyFingerprint}).`);
+      vscode.window.showInformationMessage('Git Colabor: key loaded into ssh-agent.');
     } else if (data.loaded && data.message) {
       // e.g. keygen-verify on an agent-less host: verified but not in an agent
       vscode.window.showWarningMessage(`Git Colabor: ${data.message}`);
@@ -408,9 +406,9 @@ export async function addIdentity(deps: CommandDeps): Promise<void> {
   // a standalone key, both one click away
   const entry = await vscode.window.showQuickPick(
     [
-      { label: '$(person-add) Add Identity…', description: 'name + email (GitHub search or custom), optional key', identity: true },
-      { label: '$(add) Generate New SSH Key…', description: 'ed25519 / rsa / ecdsa — directory, file name, comment, optional passphrase', generate: true },
-      { label: '$(clippy) Paste Private Key…', description: 'paste an existing private key, choose where to save it', paste: true },
+      { label: '$(person-add) Add Identity…', identity: true },
+      { label: '$(add) Generate New SSH Key…', generate: true },
+      { label: '$(clippy) Paste Private Key…', paste: true },
     ],
     { placeHolder: 'Add identity or key' },
   );
@@ -428,9 +426,9 @@ export async function addIdentity(deps: CommandDeps): Promise<void> {
     [
       // GitHub search is opt-in (gitColabor.githubFetch) — it hits api.github.com
       ...(githubFetch()
-        ? [{ label: '$(github) From GitHub…', description: 'search by profile URL, @username, or email', github: true }]
+        ? [{ label: '$(github) From GitHub…', github: true }]
         : []),
-      { label: '$(person-add) Custom identity…', description: 'name + email typed by hand', github: false },
+      { label: '$(person-add) Custom identity…', github: false },
     ],
     { placeHolder: 'Add identity — choose a source' },
   );
@@ -541,7 +539,6 @@ export async function promptKeyPassphrase(
   const pass = await vscode.window.showInputBox({
     prompt: `Passphrase for key ${fp}`,
     password: true,
-    placeHolder: 'session only',
   });
   // an empty string is no passphrase for an ENCRYPTED key — banking it would
   // only hide the locked warning
@@ -588,9 +585,9 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
 
   type ScopeItem = vscode.QuickPickItem & { scope?: 'vscode' | 'machine' | 'project'; repoRoot?: string };
   const items: ScopeItem[] = [
-    { label: '$(globe) VS Code Settings', description: 'cross-machine — travels with your VS Code profile', scope: 'vscode' },
-    { label: '$(vm) Machine', description: 'this host only — stored in identities.json', scope: 'machine' },
-    { label: '$(git-commit) Project', description: 'no config — every repo whose history already names this identity', scope: 'project' },
+    { label: '$(globe) VS Code Settings', description: 'syncs with your VS Code profile', scope: 'vscode' },
+    { label: '$(vm) Machine', description: 'this computer only', scope: 'machine' },
+    { label: '$(git-commit) Project', description: 'repos whose history knows this identity', scope: 'project' },
   ];
 
   // per-repo options (divider + focused first, then others)
@@ -602,7 +599,7 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
       const short = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
       items.push({
         label: `$(folder) ${short}`,
-        description: `${root === focused ? 'current repo' : root} · reserved — listed there before it has commits`,
+        description: `${root === focused ? 'current repo' : root} · even before it has commits there`,
         scope: 'project',
         repoRoot: root,
       });
@@ -649,6 +646,8 @@ export async function removeIdentity(deps: CommandDeps, item?: unknown): Promise
   );
   if (confirm !== 'Remove') return;
   await run(deps, ['identity', 'rm', identity.id]);
+  // the CLI knows nothing of HTTPS credentials — they live in VS Code, by id
+  await deps.httpsAuth?.forget(identity.id);
 }
 
 export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise<void> {
@@ -669,7 +668,7 @@ export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise
     } else if (pref === 'ask') {
       const pick = await vscode.window.showWarningMessage(
         `"${identity.name}"'s key is loaded in ssh-agent. Remove it from the agent on logout?`,
-        { modal: true, detail: `key ${identity.sshKeyFingerprint} — the key FILE is never touched` },
+        { modal: true, detail: `key ${identity.sshKeyFingerprint}` },
         'Remove',
         'Keep',
         'Always Remove',
@@ -824,9 +823,7 @@ export async function hideThisIdentity(deps: CommandDeps, item: unknown): Promis
   }
   const data = await run<{ hidden: string }>(deps, ['identity', 'hide', payload.email]);
   if (data) {
-    vscode.window.showInformationMessage(
-      `Hidden "${payload.name}" on this machine. Restore via "Show Hidden Identities…".`,
-    );
+    vscode.window.showInformationMessage(`Hidden "${payload.name}" on this machine.`);
   }
 }
 
@@ -886,7 +883,16 @@ export async function modifyIdentityField(
       value: isName ? cur.name : cur.email,
     });
     if (value === undefined || value.trim() === '') return;
-    await run(deps, ['identity', 'set', id, isName ? '--name' : '--email', value.trim()]);
+    const r = await run<{ identity: IdentityJson }>(deps, ['identity', 'set', id, isName ? '--name' : '--email', value.trim()]);
+    // the id is `Name <email>`: a rename gives the identity a new one, and
+    // its HTTPS credentials are filed under the id — move them along
+    const nextId = r?.identity?.id;
+    if (nextId && nextId !== id && deps.httpsAuth?.get(id)) {
+      const record = deps.httpsAuth.get(id)!;
+      const secret = (await deps.httpsAuth.credentials(id, undefined))?.password;
+      await deps.httpsAuth.set(nextId, { ...record, ...(secret ? { secret } : {}) });
+      await deps.httpsAuth.forget(id);
+    }
   }
   vscode.window.showInformationMessage(
     'Identity updated.',

@@ -117,7 +117,7 @@ build-scripts/remote-dev.sh dev <host> [remote-dir]   # provision a demo repo, t
 
 Windows hosts (OpenSSH Server) work with the same commands: the script detects the platform once and runs every remote step as PowerShell there — its shell is cmd.exe, so none of the POSIX applies — with the extension's data dir at `%APPDATA%\git-colabor` and the vsix going over scp/SFTP (Windows OpenSSH stalls on multi-megabyte stdin streams). `logs` on Windows tails the extension's own persisted output-channel log, `exthost<N>\HNRobert.vscode-git-colabor\Git Colabor.log`.
 
-Both `install` arguments are required (no defaults baked in). Re-running `install` redeploys a fresh build; already-open windows on the host pick it up via the extension-host restart (if a window shows the "extension host terminated" toast, click Restart). The manual equivalent: `pnpm package`, then in a Remote-SSH window Extensions → `⋯` → **Install from VSIX…** → choose **Install in SSH: \<host\>** → reload.
+Both `install` arguments are required (no defaults baked in). Re-running `install` redeploys a fresh build; already-open windows on the host pick it up through the reload marker — a full window reload when `package.json` changed (commands/menus), an extension-host restart otherwise (if a window shows the "extension host terminated" toast, click Restart). The manual equivalent: `pnpm package`, then in a Remote-SSH window Extensions → `⋯` → **Install from VSIX…** → choose **Install in SSH: \<host\>** → reload.
 
 The extension then runs entirely workspace-side — verify from the host: `~/.config/git-colabor/` (identity map, askpass socket, audit log) and the repo's local git config are created **on the remote**, and `ps` shows `resources/cli.cjs` spawned by the server's Node.
 

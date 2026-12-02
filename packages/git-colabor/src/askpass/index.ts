@@ -57,8 +57,7 @@ async function main(): Promise<void> {
   if (socketPath && token && fingerprint) {
     const got = await askSocket(socketPath, token, fingerprint);
     if (got) {
-      process.stdout.write(got);
-      process.exit(0);
+      process.stdout.write(got, () => process.exit(0)); // exit only once the bytes are out
     }
   }
   if (fingerprint) {
@@ -70,8 +69,7 @@ async function main(): Promise<void> {
       if (b.socketPath === socketPath) continue; // already tried above
       const got = await askSocket(b.socketPath, b.token, fingerprint);
       if (got) {
-        process.stdout.write(got);
-        process.exit(0);
+        process.stdout.write(got, () => process.exit(0));
       }
     }
   }
@@ -93,8 +91,8 @@ async function main(): Promise<void> {
     bridges.length === 0
       ? 'git-colabor askpass: no Git Colabor session running — reload the VS Code window or select an identity first\n'
       : 'git-colabor askpass: no passphrase for this key — click your identity in the Git Colabor view (or select an identity)\n',
+    () => process.exit(1),
   );
-  process.exit(1);
 }
 
 main().catch((e: unknown) => {

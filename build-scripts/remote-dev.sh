@@ -270,10 +270,10 @@ PS
 
 # Ask already-open windows on the host to pick up the new build: the
 # extension polls <dataDir>/dev-reload. The marker carries the sha256 of the
-# NEW package.json — when the running extension compares it against its own
-# package.json and they match (code-only deploy: commands/menus unchanged),
-# it restarts just the extension host; a mismatch (new commands/menus) needs
-# a full window reload. (Windows running a build from before this mechanism
+# NEW package.json (canonical JSON) — when the running extension compares it
+# against the manifest VS Code registered for its window and they match
+# (code-only deploy: commands/menus unchanged), it restarts just the
+# extension host; a mismatch (new commands/menus) needs a full window reload. (Windows running a build from before this mechanism
 # need one last manual "Developer: Reload Window".)
 read -r -d '' WIN_MARKER <<'PS' || true
 $data = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $env:USERPROFILE "AppData\Roaming" }
@@ -321,10 +321,20 @@ remote_server_dir() {
   "
 }
 
+# sha256 of a package.json as CANONICAL JSON — the form the running extension
+# hashes the manifest VS Code registered for its window (src/devReload.ts).
+# Not the raw file: after a reinstall the file on disk is already the NEW one,
+# so hashing it made every deploy look code-only and new menus never reached
+# an open window.
+manifest_hash() {
+  node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))))' "$1" \
+    | shasum -a 256 | cut -d' ' -f1
+}
+
 # (marker rationale: see WIN_MARKER above)
 touch_reload_marker() {
   local hash
-  hash="$(shasum -a 256 "$ROOT/package.json" | cut -d' ' -f1)"
+  hash="$(manifest_hash "$ROOT/package.json")"
   if is_windows; then
     win_ps "$(fill "$WIN_MARKER" HASH "$hash")"
     return

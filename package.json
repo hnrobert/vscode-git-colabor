@@ -110,7 +110,7 @@
             "keep"
           ],
           "default": "ask",
-          "markdownDescription": "What **Logout Identity** does with the identity's key when it is loaded in ssh-agent:\n- `ask` — a Yes/No dialog per logout (dismissing it aborts the logout; \"Always Remove/Keep\" stores the choice here)\n- `remove` — always unload the key from ssh-agent\n- `keep` — always leave it loaded\n\nThe key FILE is never touched either way.",
+          "markdownDescription": "What **Logout Identity** does with the identity's key when it is loaded in ssh-agent:\n- `ask` — a Yes/No dialog per logout (dismissing it aborts the logout; \"Always Remove/Keep\" stores the choice here)\n- `remove` — always unload the key from ssh-agent\n- `keep` — always leave it loaded",
           "enumDescriptions": [
             "Ask each time — the dialog also offers \"Always Remove\" / \"Always Keep\".",
             "Always remove the key from ssh-agent on logout.",
@@ -138,11 +138,11 @@
             "global"
           ],
           "default": "session",
-          "markdownDescription": "Which git-config layer the **default Use action** writes (clicking an identity row, `Use Identity…`):\n- `session` — this window only (env injection, repo untouched)\n- `repo` — the repository's local git config (every window/terminal)\n- `global` — `~/.gitconfig` (machine-wide default)\n\nThe right-click items (`Use & write git repo config` / `Use & write git global config` / `Unset …`) always name their target explicitly. The bootstrap auto-apply (`gitColabor.autoApplyOnRepoOpen`) is always session-scoped env injection — no config file is written regardless of this setting.",
+          "markdownDescription": "Which git-config layer the **default Use action** writes (clicking an identity row, `Use Identity…`):\n- `session` — this window only\n- `repo` — the repository's local git config (every window/terminal)\n- `global` — `~/.gitconfig` (machine-wide default)\n\nThe right-click items (`Use & write git repo config` / `Use & write git global config` / `Unset …`) always name their target explicitly. The bootstrap auto-apply (`gitColabor.autoApplyOnRepoOpen`) always applies to this window.",
           "enumDescriptions": [
-            "This window only — identity injected via git environment config; the repo is untouched.",
-            "Write the repository's local git config — every window and terminal sees it.",
-            "Write the global git config (~/.gitconfig) — the machine-wide default."
+            "This window only.",
+            "The repository's local git config.",
+            "The global git config (~/.gitconfig)."
           ]
         }
       }
@@ -241,6 +241,21 @@
       {
         "command": "gitColabor._changeIdentityEmail",
         "title": "Change Identity Email…",
+        "category": "Git Colabor"
+      },
+      {
+        "command": "gitColabor._addIdentityHttpsAuth",
+        "title": "Add HTTPS Auth Credentials…",
+        "category": "Git Colabor"
+      },
+      {
+        "command": "gitColabor._changeIdentityHttpsAuth",
+        "title": "Change HTTPS Auth Credentials…",
+        "category": "Git Colabor"
+      },
+      {
+        "command": "gitColabor._forgetIdentityHttpsAuth",
+        "title": "Forget HTTPS Credentials",
         "category": "Git Colabor"
       },
       {
@@ -365,6 +380,21 @@
           "group": "2_remove"
         },
         {
+          "command": "gitColabor._addIdentityHttpsAuth",
+          "when": "viewItem =~ /^(identity|active-identity)(?!.*-h)/",
+          "group": "3_key@0"
+        },
+        {
+          "command": "gitColabor._changeIdentityHttpsAuth",
+          "when": "viewItem =~ /^(identity|active-identity).*-h/",
+          "group": "3_key@0"
+        },
+        {
+          "command": "gitColabor._forgetIdentityHttpsAuth",
+          "when": "viewItem =~ /^(identity|active-identity).*-h/",
+          "group": "3_key@0.5"
+        },
+        {
           "command": "gitColabor._addIdentityKey",
           "when": "viewItem =~ /^(identity|active-identity)(?!.*-k)/",
           "group": "3_key@1"
@@ -473,6 +503,18 @@
       "commandPalette": [
         {
           "command": "gitColabor._changeIdentityName",
+          "when": "false"
+        },
+        {
+          "command": "gitColabor._addIdentityHttpsAuth",
+          "when": "false"
+        },
+        {
+          "command": "gitColabor._changeIdentityHttpsAuth",
+          "when": "false"
+        },
+        {
+          "command": "gitColabor._forgetIdentityHttpsAuth",
           "when": "false"
         },
         {

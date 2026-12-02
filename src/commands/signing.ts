@@ -160,13 +160,11 @@ async function signWithIdentityKey(deps: CommandDeps, identity: IdentityJson): P
     await deps.session.apply(identity);
     await deps.session.setSigning(true);
     await run(deps, ['identity', 'set', identity.id, '--sign-commits'], { cwd: deps.git.selectedRepoRoot() });
-    vscode.window.showInformationMessage(
-      `Git Colabor: commits in THIS WINDOW sign with ${whose} — repo config untouched.`,
-    );
+    vscode.window.showInformationMessage(`Git Colabor: commits in this window sign with ${whose}.`);
   } else {
     if (!(await inEveryRepo(deps, ['identity', 'sign', identity.id]))) return;
     await run(deps, ['identity', 'set', identity.id, '--sign-commits'], { cwd: deps.git.selectedRepoRoot() });
-    vscode.window.showInformationMessage(`Git Colabor: commits sign with ${whose} (repo config — every window and terminal).`);
+    vscode.window.showInformationMessage(`Git Colabor: commits in this repo sign with ${whose}.`);
   }
   await deps.provider?.reload();
 }
@@ -184,7 +182,6 @@ async function ensurePassphrase(deps: CommandDeps, identity: IdentityJson): Prom
   const pass = await vscode.window.showInputBox({
     prompt: `Passphrase for key ${fp}`,
     password: true,
-    placeHolder: 'session only',
   });
   if (pass === undefined) return false;
   deps.sessionPassphrases.set(fp, pass);
@@ -200,7 +197,7 @@ async function pickGpgKey(deps: CommandDeps, identity: IdentityJson): Promise<st
   const data = await run<{ keys: GpgKeyJson[] }>(deps, ['identity', 'gpg-keys'], { cwd: deps.git.selectedRepoRoot() });
   if (!data) return undefined;
   if (data.keys.length === 0) {
-    vscode.window.showWarningMessage('Git Colabor: no secret GPG key usable for signing (see `gpg --list-secret-keys`).');
+    vscode.window.showWarningMessage('Git Colabor: no secret GPG key found.');
     return undefined;
   }
   const email = identity.email.toLowerCase();
@@ -212,7 +209,7 @@ async function pickGpgKey(deps: CommandDeps, identity: IdentityJson): Promise<st
         description: k.keyId,
         detail: owned
           ? `belongs to ${identity.email}`
-          : `no user id with ${identity.email} — hosts like GitHub will show the commits as Unverified`,
+          : `no user id with ${identity.email} — commits will show as Unverified`,
         fingerprint: k.fingerprint,
         owned,
       };

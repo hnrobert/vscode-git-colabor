@@ -387,6 +387,27 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     await removeIdentity(ref);
   });
 
+  it('identity status reports the remote a push goes to, and what authenticates it', async () => {
+    const ctx = { cwd: root, flags: {} as GlobalFlags };
+    const remote = async (): Promise<unknown> => ((await dispatch('status', ['--json'], ctx)).data as { remote: unknown }).remote;
+    expect(await remote()).toBeNull(); // no remote yet
+
+    git(root, ['remote', 'add', 'origin', 'https://github.com/foo/bar.git']);
+    expect(await remote()).toEqual({ name: 'origin', url: 'https://github.com/foo/bar.git', transport: 'https', host: 'github.com' });
+
+    // a push URL outranks the fetch URL
+    git(root, ['remote', 'set-url', '--push', 'origin', 'git@github.com:foo/bar.git']);
+    expect(await remote()).toMatchObject({ name: 'origin', url: 'git@github.com:foo/bar.git', transport: 'ssh', host: 'github.com' });
+
+    // origin wins over another remote; without it the first one listed is taken
+    git(root, ['remote', 'add', 'upstream', 'https://gitlab.com/g/r.git']);
+    expect(await remote()).toMatchObject({ name: 'origin' });
+    git(root, ['remote', 'remove', 'origin']);
+    expect(await remote()).toMatchObject({ name: 'upstream', transport: 'https', host: 'gitlab.com' });
+    git(root, ['remote', 'remove', 'upstream']);
+    expect(await remote()).toBeNull();
+  });
+
   it('apply falls back to key-less when the referenced key file is gone', async () => {
     const keyDir = await mkdtemp(join(tmpdir(), 'ca-key3-'));
     const keyPath = join(keyDir, 'id_gone');

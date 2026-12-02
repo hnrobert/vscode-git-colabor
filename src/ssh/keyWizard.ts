@@ -216,7 +216,7 @@ export async function pasteKeyWizard(): Promise<{ path: string } | undefined> {
     .join('\n')
     .trim() + '\n';
   if (!keyText.includes('PRIVATE KEY-----')) {
-    vscode.window.showWarningMessage('Git Colabor: that does not look like a private key (no "PRIVATE KEY" header).');
+    vscode.window.showWarningMessage('Git Colabor: that is not a private key.');
     return undefined;
   }
 

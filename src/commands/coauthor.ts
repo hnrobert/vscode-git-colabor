@@ -69,7 +69,7 @@ export async function toggleAlwaysCoAuthor(deps: CommandDeps, item: unknown, for
   await deps.windowAlways.toggle(deps.cli, deps.git, { name, email }, turnOn);
   vscode.window.showInformationMessage(
     turnOn
-      ? `Git Colabor: ${name || email} co-authors every commit in every repo of this window (Solo clears).`
+      ? `Git Colabor: ${name || email} co-authors every commit in this window.`
       : `Git Colabor: ${name || email} removed from the selection.`,
   );
   await deps.provider?.reload();
@@ -88,7 +88,7 @@ export async function showHiddenIdentities(deps: CommandDeps): Promise<void> {
       description: 'hidden — click to restore',
       email,
     })),
-    { placeHolder: 'Select an identity to unhide (restores display and auto-import)' },
+    { placeHolder: 'Select an identity to unhide' },
   );
   if (!picked) return;
   const unhidden = await run<{ unhid: string }>(deps, ['identity', 'unhide', picked.email]);
