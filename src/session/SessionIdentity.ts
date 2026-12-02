@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { colaborDir } from '../askpass/AskpassServer.js';
 import { identitySigningKey, type SigningKey, type WindowSigning } from './signing.js';
+import { askpassWrapperScript, signWrapperScript, sshCommandFor, toShellPath } from './shell.js';
 
 /**
  * Per-WINDOW identity: applied by injecting git config through the
@@ -97,7 +98,7 @@ export class SessionIdentityController {
     let sshCommand: string | undefined;
     if (identity.hasKey && identity.sshKeyPath) {
       const wrapper = await this.ensureAskpassWrapper();
-      sshCommand = `SSH_ASKPASS="${wrapper}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh -i ${identity.sshKeyPath} -o IdentitiesOnly=yes`;
+      sshCommand = sshCommandFor(identity.sshKeyPath, { askpassWrapper: wrapper });
     }
     const signingKey = identitySigningKey(identity);
     // asName/asEmail override the COMMITTER fields only; the key binding
@@ -158,7 +159,12 @@ export class SessionIdentityController {
     if (sign === 'off') {
       pairs.push(['commit.gpgsign', 'false']);
     } else if (sign) {
-      pairs.push(['commit.gpgsign', 'true'], ['gpg.format', sign.format], ['user.signingKey', sign.key]);
+      // an SSH signing key is a PATH, handed by git to ssh-keygen — on Windows
+      // Git's own (MSYS) ssh-keygen wants forward slashes; native ones take both
+      pairs.push(['commit.gpgsign', 'true'], ['gpg.format', sign.format], [
+        'user.signingKey',
+        sign.format === 'ssh' ? toShellPath(sign.key) : sign.key,
+      ]);
       // OpenPGP keeps the user's own gpg.program and gpg-agent pinentry
       if (sign.format === 'ssh') pairs.push(['gpg.ssh.program', await this.ensureSignWrapper()]);
     }
@@ -231,7 +237,7 @@ export class SessionIdentityController {
   private async ensureAskpassWrapper(): Promise<string> {
     const wrapperPath = join(colaborDir(), 'askpass-wrapper.sh');
     if (!this.askpassScriptPath) return wrapperPath;
-    const content = `#!/bin/sh\nexec "${process.execPath}" "${this.askpassScriptPath}" "$@"\n`;
+    const content = askpassWrapperScript(process.execPath, this.askpassScriptPath);
     return this.idempotentWrite(wrapperPath, content);
   }
 
@@ -243,17 +249,7 @@ export class SessionIdentityController {
   private async ensureSignWrapper(): Promise<string> {
     const wrapperPath = join(colaborDir(), 'sign-wrapper.sh');
     const askpass = await this.ensureAskpassWrapper();
-    const content = [
-      '#!/bin/sh',
-      'signkey=',
-      'prev=',
-      'for a in "$@"; do',
-      '  if [ "$prev" = "-f" ]; then signkey="$a"; break; fi',
-      '  prev="$a"',
-      'done',
-      `SSH_ASKPASS="${askpass}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 GIT_COLABOR_SIGNING_KEY="$signkey" exec ssh-keygen "$@"`,
-      '',
-    ].join('\n');
+    const content = signWrapperScript(askpass);
     return this.idempotentWrite(wrapperPath, content);
   }
 

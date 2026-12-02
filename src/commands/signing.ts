@@ -106,7 +106,7 @@ export async function startCommitSigning(deps: CommandDeps, item: unknown, kind:
 async function pickSshKey(deps: CommandDeps, identity: IdentityJson): Promise<string | undefined> {
   const [data, globalPaths] = await Promise.all([
     run<{ identities: IdentityJson[] }>(deps, ['identity', 'ls']),
-    globalConfigKeyPaths(),
+    globalConfigKeyPaths(deps.git.gitPath), // the git vscode.git runs — PATH may not have one
   ]);
   const candidates: KeyFileCandidate[] = [];
   const seen = new Set<string>();

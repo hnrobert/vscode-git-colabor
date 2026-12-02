@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ColaborItem } from './items.js';
+import { ReloadRetry } from './ReloadRetry.js';
 import { pickRepository } from '../scm/Sync.js';
 import { parseCoAuthors } from '../scm/trailers.js';
 import { coAuthorMemoryScopeMap } from '../config.js';
@@ -29,6 +30,11 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   readonly onDidChangeTreeData = this._onDidChange.event;
 
   private status: StatusJson | undefined;
+  /** why the last `identity status` failed (`CODE: message`) — shown as rows
+   *  instead of a silently blank view; undefined again once a reload succeeds */
+  private loadError: string | undefined;
+  /** the failed call's error code — `GIT_NOT_FOUND` gets its own guidance rows */
+  private loadErrorCode: string | undefined;
   /** per-window identity overlay (see SessionIdentityController); when set it
    *  is displayed as THE active identity without any repo-state backing */
   private sessionOverride: { id: string; name: string; email: string; sshCommand?: string } | undefined;
@@ -41,6 +47,9 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   /** startup gate: hold the FIRST paint until the repo set is known (see reload) */
   private firstPaintDone = false;
   private startupTimer: NodeJS.Timeout | undefined;
+  /** a reload whose CLI call failed is tried again every 5 s until one succeeds
+   *  (one attempt per interval — see ReloadRetry; nothing runs while healthy) */
+  private readonly reloadRetry = new ReloadRetry(() => void this.reload().catch(() => {}));
   /** window-scoped always-co-authors (set at activation); drives the -aw row bit */
   windowAlways?: { isPinned(email: string): boolean };
   /** set at activation: is this identity's encrypted key locked (no agent copy,
@@ -97,6 +106,11 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
         : Promise.resolve(undefined),
     ]);
     this.status = statusRes.ok ? (statusRes.data as StatusJson) : undefined;
+    this.loadError = statusRes.ok ? undefined : `${statusRes.error.code}: ${statusRes.error.message}`;
+    this.loadErrorCode = statusRes.ok ? undefined : statusRes.error.code;
+    // keep trying while the CLI fails; stop the moment it answers again
+    if (statusRes.ok) this.reloadRetry.cancel();
+    else this.reloadRetry.arm();
     // session-identity overlay: the env-injected per-window identity plays
     // the active role on screen even though repo state says otherwise
     if (this.sessionOverride && this.status) {
@@ -167,7 +181,7 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   }
 
   async getChildren(element?: ColaborItem): Promise<ColaborItem[]> {
-    if (!this.status) return [];
+    if (!this.status) return this.loadError ? this.statusErrorItems() : [];
     if (!element) return this.roots();
     switch (element.kind) {
       case 'identities-group':
@@ -177,6 +191,33 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
       default:
         return [];
     }
+  }
+
+  /**
+   * The view is empty because `identity status` failed: say why instead of a
+   * blank panel whose only trace is the output channel. Git that cannot be
+   * started is a plain notice — what was tried, nothing to click: VS Code
+   * raises its own "Git not found" warning, and this view does not tell
+   * people to install things.
+   */
+  private statusErrorItems(): ColaborItem[] {
+    const gitMissing = this.loadErrorCode === 'GIT_NOT_FOUND';
+    const every = `${ReloadRetry.INTERVAL_MS / 1000} s`;
+    return [
+      new ColaborItem(gitMissing ? 'Git not found' : 'Cannot read repository status — retrying', 'status-error', {
+        description: this.loadError,
+        tooltip: gitMissing
+          ? `Git Colabor could not start git, so there is nothing to show.\n\nChecking again every ${every}.`
+          : `${this.loadError}\n\nRetrying every ${every}.\nDetails: Git Colabor output channel (View → Output).`,
+        icon: gitMissing ? 'warning' : 'error',
+      }),
+    ];
+  }
+
+  dispose(): void {
+    this.reloadRetry.cancel();
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+    this.startupTimer = undefined;
   }
 
   private roots(): ColaborItem[] {
@@ -259,13 +300,31 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   }
 
   /**
+   * Is the current repo a RESERVED repo of this identity (`reservedRepos`,
+   * "Where should it live?" → a folder)? Both sides are
+   * `git rev-parse --show-toplevel` output; separator style (and, on
+   * Windows, case) aside they must compare equal.
+   */
+  private reservedForThisRepo(id: StatusIdentityJson): boolean {
+    const repoKey = (p: string): string => {
+      const k = p.replace(/\\/g, '/').replace(/\/+$/, '');
+      return process.platform === 'win32' ? k.toLowerCase() : k;
+    };
+    const here = this.status?.repo;
+    return here !== null && here !== undefined && !!id.reservedRepos?.some((r) => repoKey(r) === repoKey(here));
+  }
+
+  /**
    * Display priority (what git actually says outranks where the person is
    * remembered): the CURRENT identity (session / highest config in effect) >
    * repo-config identity > global-config identity > "found in vscode memory"
    * > machine store > repo history. Same-email rows collapse into the
-   * highest tier (email = the person). Project-scope rows show only when
-   * their email is in this repo's committer history — except config-derived
-   * rows, which the config file itself vouches for.
+   * highest tier (email = the person). Project-scope rows are repo-bound:
+   * they show when their email is in this repo's committer history (or git
+   * config / VS Code memory vouches for it), OR when this is one of the
+   * identity's RESERVED repos (`reservedRepos` — "Where should it live?" → a
+   * folder, `--reserved-repo-add`), which is only ever ADDITIVE: a repo whose
+   * history knows the identity shows it whatever that list says.
    */
   private filterByPriority(identities: StatusIdentityJson[]): StatusIdentityJson[] {
     const cfg = this.status?.configIdentities;
@@ -303,12 +362,13 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
         out.push(id);
         continue;
       }
-      // project-scope (history imports) are repo-bound: WITHOUT a repo they
-      // never show at all; with one, only when the repo's committers (or
-      // vscode memory / config tiers below) vouch for them
+      // project-scope rows are repo-bound: WITHOUT a repo they never show at
+      // all; with one, when the repo's committers (or vscode memory / config
+      // tiers below) vouch for them — or when this is a reserved repo of
+      // theirs, before the first commit here
       const isProject = id.scope === 'project';
       const email = id.email.toLowerCase();
-      if (isProject && tier(id) > 2 && (!inRepo || !repoEmails.has(email)) && !remembered.has(email)) continue;
+      if (isProject && !this.reservedForThisRepo(id) && tier(id) > 2 && (!inRepo || !repoEmails.has(email)) && !remembered.has(email)) continue;
       if (isProject && !inRepo) continue;
       const key = id.sshKeyPath ? `${id.name}|${id.sshKeyPath}|${id.host ?? ''}` : personKey;
       if (seen.has(key) || seen.has(personKey)) continue;
@@ -363,7 +423,9 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
             ? 'found in vscode memory'
             : i.scope === 'machine'
               ? 'found in machine memory'
-              : 'found in repo history';
+              : this.reservedForThisRepo(i)
+                ? 'reserved for this repo'
+                : 'found in repo history';
       const item = new ColaborItem(i.name, i.active ? 'active-identity' : 'identity', {
         description: `${i.alias ? `${i.alias} · ` : ''}${i.email} · ${sourceLabel}${i.isDefault ? ' · default' : ''}${i.disabled ? ' · disabled' : ''}${i.inAgent ? ' · in agent' : ''}${locked ? ' · key locked' : ''}${this.sessionOverride?.id === i.id ? ' · session only' : ''}`,
         tooltip: `${i.name} <${i.email}>${i.alias ? ` — ${i.alias}` : ''}${i.sshKeyPath ? `\n${i.sshKeyPath}${i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}` : i.sshKeyFingerprint ? `\n${i.sshKeyFingerprint}` : ''}${i.active ? '\n(active)' : ''}${signingWithThisKey ? '\n(signing commits)' : ''}${i.inAgent ? '\n(key in ssh-agent)' : ''}\n(${sourceLabel})${isRepoCfg ? "\n(named by this repo's git config)" : ''}${isGlobalCfg ? '\n(named by the global git config)' : ''}${i.disabled ? '\n(disabled — click to retry with a passphrase)' : ''}${locked ? '\n(⚠ key locked — click the row to enter its passphrase)' : ''}`,

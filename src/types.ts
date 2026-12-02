@@ -23,6 +23,8 @@ export type IdentityJson = {
   disabled?: boolean;
   /** store-level scope; the "vscode memory" is a settings-layer flag, not a scope value */
   scope?: 'machine' | 'project';
+  /** canonical roots of a project-scope identity's RESERVED repos — listed there even before it has a commit (additive: history still counts everywhere) */
+  reservedRepos?: string[];
   remoteKeys?: Record<string, string>;
   /** bound OpenPGP signing key (fingerprint); wins over the SSH key for signing */
   gpgKey?: string;

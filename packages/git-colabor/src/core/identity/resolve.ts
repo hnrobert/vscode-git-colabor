@@ -10,9 +10,13 @@
  */
 
 import { getEffectiveConfig } from '../git/config.js';
+import { keyPathFromSshCommand, samePath } from '../git/shell.js';
 import { addIdentity, getKeyBinding, idOf, listIdentities, setPushKey, setSignKey } from './map.js';
 import { fingerprintOfFile } from './keys.js';
 import type { Identity, SshKeyRef } from '../types.js';
+
+// kept exported from here: callers imported the parser from this module before it moved
+export { keyPathFromSshCommand } from '../git/shell.js';
 
 export type ResolvedActive = {
   identity: Identity;
@@ -24,12 +28,6 @@ export type ResolvedActive = {
 
 const norm = (s: string): string => s.trim().toLowerCase();
 
-/** Extract the `-i <path>` key path from an ssh command string. */
-export function keyPathFromSshCommand(cmd: string | undefined): string | undefined {
-  if (!cmd) return undefined;
-  const m = cmd.match(/(?:^|\s)-i\s+(\S+)/);
-  return m?.[1];
-}
 
 /** Fingerprint a key file, or undefined when unreadable. */
 async function fpOf(path: string): Promise<string | undefined> {
@@ -82,7 +80,7 @@ export async function resolveActive(
   if (cfgPushPath) {
     const fp = await fpOf(cfgPushPath);
     const binding = await getKeyBinding(idOf(match.name, match.email));
-    if (!binding.pushKey || binding.pushKey.path !== cfgPushPath || (fp && binding.pushKey.fingerprint !== fp)) {
+    if (!binding.pushKey || !samePath(binding.pushKey.path, cfgPushPath) || (fp && binding.pushKey.fingerprint !== fp)) {
       const ref: SshKeyRef = { path: cfgPushPath, fingerprint: fp ?? binding.pushKey?.fingerprint ?? '' };
       await setPushKey(idOf(match.name, match.email), ref);
     }
@@ -99,7 +97,7 @@ export async function resolveActive(
     } else {
       // ssh signing: the value is the private key path (or .pub when agent-held)
       const path = signKeyCfg.value.replace(/\.pub$/, '');
-      if (!cur || cur.format !== 'ssh' || cur.path !== path) {
+      if (!cur || cur.format !== 'ssh' || !samePath(cur.path, path)) {
         const fp = await fpOf(path);
         if (fp) await setSignKey(idOf(match.name, match.email), { format: 'ssh', path, fingerprint: fp });
       }

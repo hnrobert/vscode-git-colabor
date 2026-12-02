@@ -56,3 +56,41 @@ describe.runIf(bundleReady)('CliClient (spawns the real bundled CLI)', () => {
     if (!r.ok) expect(r.error.exitCode).toBe(2);
   });
 });
+
+// a CLI stuck on a child process (Windows: ssh-keygen that never exits) used to
+// leave NO trace — the "→ exit" line is only written when the process closes
+describe('CliClient — a call that does not come back', () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'ca-ext-slow-'));
+  });
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('is named in the log once it has run for slowCallMs, then exits normally', async () => {
+    // answers after 2 s whatever the arguments are
+    const slowCli = join(dir, 'slow-cli.cjs');
+    await writeFile(slowCli, `setTimeout(() => process.stdout.write(JSON.stringify({ ok: true, data: {}, warnings: [] })), 2000);`);
+    const warns: string[] = [];
+    const infos: string[] = [];
+    const client = new CliClient({
+      cliPath: slowCli,
+      slowCallMs: 400,
+      log: { info: (m) => infos.push(m), warn: (m) => warns.push(m), error: (m) => infos.push(m) },
+    });
+    const r = await client.run(['identity', 'set', 'x', '--key', 'k']);
+    expect(r.ok).toBe(true);
+    expect(warns).toEqual(['cli identity set x --key k still running after 0.4 s']);
+    expect(infos).toEqual(['cli identity set x --key k → exit 0']);
+  });
+
+  it('a call that finishes in time is never called slow', async () => {
+    const quickCli = join(dir, 'quick-cli.cjs');
+    await writeFile(quickCli, `process.stdout.write(JSON.stringify({ ok: true, data: {}, warnings: [] }));`);
+    const warns: string[] = [];
+    const client = new CliClient({ cliPath: quickCli, slowCallMs: 5000, log: { info: () => {}, warn: (m) => warns.push(m), error: () => {} } });
+    await client.run(['identity', 'ls']);
+    expect(warns).toEqual([]);
+  });
+});

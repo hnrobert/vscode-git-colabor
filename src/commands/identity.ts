@@ -523,39 +523,64 @@ async function pickFromGitHub(): Promise<{ name: string; email: string } | undef
   return chosen ? { name: chosen.name, email: chosen.email } : undefined;
 }
 
+/**
+ * A passphrase-protected key the user has just attached (or an identity added
+ * with one): collect the passphrase NOW, while the key is on their mind. It
+ * lives in memory for THIS connection only — reconnects re-prompt, and
+ * nothing banked means the row shows the locked warning and using the
+ * identity asks again. Esc leaves it locked. Skipped when the key wizard
+ * already banked it (generated-with-passphrase keys).
+ */
+export async function promptKeyPassphrase(
+  deps: CommandDeps,
+  identity: Pick<IdentityJson, 'keyEncrypted' | 'sshKeyFingerprint'> | undefined,
+  via: string,
+): Promise<void> {
+  const fp = identity?.sshKeyFingerprint;
+  if (!identity?.keyEncrypted || !fp || deps.sessionPassphrases.has(fp)) return;
+  const pass = await vscode.window.showInputBox({
+    prompt: `Passphrase for key ${fp}`,
+    password: true,
+    placeHolder: 'session only',
+  });
+  // an empty string is no passphrase for an ENCRYPTED key — banking it would
+  // only hide the locked warning
+  if (pass === undefined || pass === '') return;
+  deps.sessionPassphrases.set(fp, pass);
+  deps.log.info(`passphrase stored (session only) for ${fp} (${via})`);
+}
+
 /** Shared tail of both add paths: optional key + CLI add + passphrase capture. */
 async function finishIdentity(deps: CommandDeps, name: string, email: string): Promise<void> {
   const key = await pickPrivateKey(false, deps);
   const args = ['identity', 'add', '--name', name, '--email', email];
   if (key && key.trim()) args.push('--key', key.trim());
-  const data = await run<{ identity: IdentityJson; encrypted: boolean | null }>(deps, args);
-  // encrypted key → collect the passphrase now; it lives in memory for THIS
-  // connection only (reconnects re-prompt). Skip when the key wizard already
-  // banked it (generated-with-passphrase keys).
-  if (
-    data?.encrypted === true &&
-    data.identity.sshKeyFingerprint &&
-    !deps.sessionPassphrases.has(data.identity.sshKeyFingerprint)
-  ) {
-    const pass = await vscode.window.showInputBox({
-      prompt: `Passphrase for key ${data.identity.sshKeyFingerprint}`,
-      password: true,
-      placeHolder: 'session only',
-    });
-    if (pass !== undefined) {
-      deps.sessionPassphrases.set(data.identity.sshKeyFingerprint, pass);
-      deps.log.info(`passphrase stored (session only) for ${data.identity.sshKeyFingerprint}`);
-    }
-  }
+  const data = await run<{ identity: IdentityJson }>(deps, args);
+  await promptKeyPassphrase(deps, data?.identity, 'identity added');
 
   // scope picker — where should this identity live?
   if (data?.identity.id) await pickAndApplyScope(deps, data.identity.id, name);
+  // the tree does not watch the identity store — paint the new row now,
+  // in the folder it was added to
+  await deps.provider?.reload();
 }
 
 /**
  * Final step of Add Identity: pick where the identity is scoped.
  * User (cross-machine) / Machine (this host) / specific repo (project scope,
  * only visible in that repo). Repo options list the focused repo first.
+ */
+/**
+ * Final step of Add Identity: pick where this identity is scoped.
+ *  - VS Code Settings: cross-machine (user settings + the machine store)
+ *  - Machine: this host only (identities.json)
+ *  - Project: no config written — listed in every repo whose history (or git
+ *    config / VS Code memory) already names the identity
+ *  - a folder: Project, with THAT repo reserved — the identity is listed
+ *    there before it has a single commit (`--reserved-repo-add`).
+ *    Additive: history still counts everywhere, so a repo that knows the
+ *    identity shows it regardless.
+ * Repo options list the focused repo first.
  */
 async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): Promise<void> {
   const focused = deps.git.selectedRepoRoot();
@@ -565,17 +590,19 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
   const items: ScopeItem[] = [
     { label: '$(globe) VS Code Settings', description: 'cross-machine — travels with your VS Code profile', scope: 'vscode' },
     { label: '$(vm) Machine', description: 'this host only — stored in identities.json', scope: 'machine' },
+    { label: '$(git-commit) Project', description: 'no config — every repo whose history already names this identity', scope: 'project' },
   ];
 
-  // repo options (divider + focused first, then others)
+  // per-repo options (divider + focused first, then others)
   if (roots.length > 0) {
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     const ordered = focused ? [focused, ...roots.filter((r) => r !== focused)] : roots;
     for (const root of ordered) {
-      const short = root.split('/').pop() ?? root;
+      // Windows roots come with backslashes
+      const short = root.split(/[\\/]/).filter(Boolean).pop() ?? root;
       items.push({
         label: `$(folder) ${short}`,
-        description: root === focused ? 'current repo' : root,
+        description: `${root === focused ? 'current repo' : root} · reserved — listed there before it has commits`,
         scope: 'project',
         repoRoot: root,
       });
@@ -597,9 +624,11 @@ async function pickAndApplyScope(deps: CommandDeps, id: string, name: string): P
       deps.log.info(`identity ${name} scoped to VSCODE`);
     }
   } else if (picked.scope === 'project' && picked.repoRoot) {
-    // project scope: identity only visible in that specific repo
+    await run(deps, ['identity', 'set', id, '--scope', 'project', '--reserved-repo-add', picked.repoRoot], { cwd: picked.repoRoot });
+    deps.log.info(`identity ${name} scoped to PROJECT, ${picked.repoRoot} reserved`);
+  } else if (picked.scope === 'project') {
     await run(deps, ['identity', 'set', id, '--scope', 'project']);
-    deps.log.info(`identity ${name} scoped to PROJECT (${picked.repoRoot})`);
+    deps.log.info(`identity ${name} scoped to PROJECT (history decides where it shows)`);
   } else {
     // machine scope (default)
     await run(deps, ['identity', 'set', id, '--scope', 'machine']);
@@ -663,7 +692,7 @@ export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise
   // repo-only → clear silently; global → confirm; both → pick scope; none →
   // the plain colabor logout below.
   const repoRoot = deps.git.selectedRepoRoot();
-  const hits = await identityConfigScopes(identity, repoRoot);
+  const hits = await identityConfigScopes(identity, repoRoot, deps.git.gitPath);
   if (hits.length > 0) {
     const scopes = hits.map((h) => h.scope);
     const hasRepo = scopes.includes('repo');
@@ -694,8 +723,8 @@ export async function logoutIdentity(deps: CommandDeps, item?: unknown): Promise
       signKeyPath: identity.signKey?.format === 'ssh' ? identity.signKey.path : undefined,
       signGpgKey: identity.signKey?.format === 'openpgp' ? identity.signKey.key : undefined,
     };
-    if (choice === 'repo' || choice === 'both') await clearIdentityConfig('repo', withKeys, repoRoot);
-    if (choice === 'global' || choice === 'both') await clearIdentityConfig('global', withKeys, repoRoot);
+    if (choice === 'repo' || choice === 'both') await clearIdentityConfig('repo', withKeys, repoRoot, deps.git.gitPath);
+    if (choice === 'global' || choice === 'both') await clearIdentityConfig('global', withKeys, repoRoot, deps.git.gitPath);
   }
 
   // logout every session repo — without an explicit cwd the CLI inherits the
@@ -775,7 +804,10 @@ export async function addKeyStandalone(deps: CommandDeps, kind: 'generate' | 'pa
   }
   const identity = await pickIdentity(deps, 'Attach the new key to an identity? (Esc = not now)');
   if (!identity) return;
-  await run(deps, ['identity', 'set', identity.id, '--key', path]);
+  const r = await run<{ identity: IdentityJson }>(deps, ['identity', 'set', identity.id, '--key', path]);
+  if (!r) return;
+  // a pasted key may be passphrase-protected (a generated one is banked already)
+  await promptKeyPassphrase(deps, r.identity, 'key attached');
   vscode.window.showInformationMessage(`Git Colabor: key attached to "${identity.name}".`);
 }
 
@@ -810,8 +842,8 @@ export async function forgetIdentity(deps: CommandDeps, item: unknown, scope: 'v
     await setCoAuthorMemory('user', { name: payload.name, email: payload.email }, false);
     deps.log.info(`forgot ${payload.name} <${payload.email}> from VSCODE settings`);
   } else {
-    // demote back to project scope — the identity only shows in repos whose
-    // history contains their commits
+    // demote back to project scope (the unbound, history-import kind) — the
+    // identity only shows in repos whose history contains their commits
     if (payload.id) await run(deps, ['identity', 'set', payload.id, '--scope', 'project']);
     deps.log.info(`forgot ${payload.name} <${payload.email}> from MACHINE scope (demoted to project)`);
   }
@@ -842,8 +874,11 @@ export async function modifyIdentityField(
   if (field === 'key') {
     const pick = await pickPrivateKey(opts.allowClearKey !== false, deps);
     if (pick === undefined) return; // cancelled / skip
-    if (pick === null) await run(deps, ['identity', 'set', id, '--no-key']);
-    else await run(deps, ['identity', 'set', id, '--key', pick]);
+    const r = await deps.cli.run(pick === null ? ['identity', 'set', id, '--no-key'] : ['identity', 'set', id, '--key', pick]);
+    if (!r.ok) return reportError(r);
+    // the key just attached is passphrase-protected → ask for it right away
+    // (the CLI's reply carries its verdict about the key)
+    await promptKeyPassphrase(deps, (r.data as { identity?: IdentityJson } | undefined)?.identity, 'key attached');
   } else {
     const isName = field === 'name';
     const value = await vscode.window.showInputBox({

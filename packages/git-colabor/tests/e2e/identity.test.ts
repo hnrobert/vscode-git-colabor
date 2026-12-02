@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { addIdentity, getKeyBinding, hideIdentityEmail, listIdentities, removeIdentity, setPushKey, setSignKey, unhideIdentityEmail, updateIdentity } from '../../src/core/identity/map.js';
+import { addIdentity, getIdentity, getKeyBinding, hideIdentityEmail, listIdentities, removeIdentity, setPushKey, setSignKey, unhideIdentityEmail, updateIdentity } from '../../src/core/identity/map.js';
 import { applyIdentity } from '../../src/core/identity/apply.js';
 import { setCommitSigning, signingStatus } from '../../src/core/identity/sign.js';
 import { logoutIdentity } from '../../src/core/identity/logout.js';
@@ -17,7 +17,8 @@ import { writeFile, chmod as chmodFile } from 'node:fs/promises';
 import { importFromHistory, dispatch } from '../../src/cli/identity.js';
 import { idOf } from '../../src/core/identity/map.js';
 import type { GlobalFlags } from '../../src/cli/parse-args.js';
-import { resolveActive } from '../../src/core/identity/resolve.js';
+import { keyPathFromSshCommand, resolveActive } from '../../src/core/identity/resolve.js';
+import { topLevel } from '../../src/core/git/rev.js';
 
 function git(cwd: string, args: string[]): string {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -314,6 +315,78 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     await rm(keyDir, { recursive: true, force: true });
   });
 
+  it('identity add --key replies with the key facts of the row as it stands (the extension asks for the passphrase off this reply)', async () => {
+    const keyDir = await mkdtemp(join(tmpdir(), 'ca-key-add-'));
+    const keyPath = join(keyDir, 'id_add_enc');
+    spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', 's3cret', '-f', keyPath, '-C', 'add'], { encoding: 'utf8' });
+    const r = await dispatch('add', ['--name', 'AddKey', '--email', 'addkey@x.com', '--key', keyPath, '--json'], {
+      cwd: root,
+      flags: {} as GlobalFlags,
+    });
+    if (!r.ok) throw new Error('add dispatch failed');
+    const identity = (r.data as { identity: { hasKey: boolean; keyEncrypted: boolean; sshKeyPath?: string; sshKeyFingerprint?: string } }).identity;
+    expect(identity.hasKey).toBe(true);
+    expect(identity.keyEncrypted).toBe(true);
+    expect(identity.sshKeyPath).toBe(keyPath);
+    expect(identity.sshKeyFingerprint).toBe(await fingerprintOfFile(keyPath));
+    await removeIdentity(idOf('AddKey', 'addkey@x.com'));
+    await rm(keyDir, { recursive: true, force: true });
+  });
+
+  it('a project-scope identity carries explicit, additive reserved repos (--reserved-repo-add / --reserved-repo-remove)', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'ca-id-other-'));
+    git(other, ['init', '-q']);
+    const ctx = { cwd: root, flags: {} as GlobalFlags };
+    const added = await addIdentity({ name: 'Folder Listed', email: 'listed@x.com' });
+    const ref = idOf(added.name, added.email);
+    const canonical = await topLevel(root);
+    const otherRoot = await topLevel(other);
+    const set = (...tokens: string[]) => dispatch('set', [ref, ...tokens, '--json'], ctx);
+
+    // plain project scope writes no repo config at all
+    expect((await set('--scope', 'project')).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
+
+    // --reserved-repo-add implies project scope, stores the canonical top level, and
+    // a repeated or differently spelled path collapses (the extension's
+    // "Where should it live?" folder entries pass the chosen folder)
+    expect((await set('--reserved-repo-add', root, '--reserved-repo-add', `${root}/`)).ok).toBe(true);
+    expect(await getIdentity(ref)).toMatchObject({ scope: 'project', reservedRepos: [canonical] });
+    expect((await set('--reserved-repo-add', other)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toEqual([canonical, otherRoot]);
+
+    // the list is additive, not a restriction: the store-wide status still
+    // lists the identity from every repo (which repos SHOW it is decided
+    // from `reservedRepos` + history by the tree)
+    const emails = async (cwd: string): Promise<string[]> =>
+      ((await dispatch('status', ['--json'], { cwd, flags: {} as GlobalFlags })).data as { identities: { email: string }[] }).identities.map((i) => i.email);
+    expect(await emails(root)).toContain('listed@x.com');
+    expect(await emails(other)).toContain('listed@x.com');
+    const ls = await dispatch('ls', ['--json'], ctx);
+    expect(((ls.data as { identities: { email: string; reservedRepos: string[] }[] }).identities.find((i) => i.email === 'listed@x.com'))?.reservedRepos).toEqual([canonical, otherRoot]);
+
+    // --reserved-repo-remove takes any path inside the repo; the last one out leaves project scope behind
+    expect((await set('--reserved-repo-remove', `${root}/`)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toEqual([otherRoot]);
+    expect((await set('--reserved-repo-remove', other)).ok).toBe(true);
+    expect(await getIdentity(ref)).toMatchObject({ scope: 'project' });
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
+
+    // a repo whose folder is gone can still be dropped — by the path it was stored as
+    expect((await set('--reserved-repo-add', other)).ok).toBe(true);
+    await rm(other, { recursive: true, force: true });
+    expect((await set('--reserved-repo-remove', otherRoot)).ok).toBe(true);
+    expect((await getIdentity(ref)).reservedRepos).toBeUndefined();
+
+    // the list is a project-scope thing, and an entry must be a repository
+    const machine = await set('--reserved-repo-add', root, '--scope', 'machine').catch(() => null);
+    expect(machine === null || machine.ok === false).toBe(true);
+    const notARepo = await set('--reserved-repo-add', join(root, 'nope')).catch(() => null);
+    expect(notARepo === null || notARepo.ok === false).toBe(true);
+
+    await removeIdentity(ref);
+  });
+
   it('apply falls back to key-less when the referenced key file is gone', async () => {
     const keyDir = await mkdtemp(join(tmpdir(), 'ca-key3-'));
     const keyPath = join(keyDir, 'id_gone');
@@ -605,6 +678,33 @@ describe('identity e2e (real git + real ssh-keygen)', () => {
     expect(await getConfig('user.name', 'local', root)).toBe('Eve');
     expect(await getConfig('user.email', 'local', root)).toBe('eve@x.com');
 
+    await rm(keyDir, { recursive: true, force: true });
+  });
+
+  it('a key path with a space and a quote in it survives apply, resolution and logout', async () => {
+    // git runs core.sshCommand through a shell: unquoted, this path would be
+    // cut at the space and the quote would end the word — ssh never finds the key
+    const keyDir = await mkdtemp(join(tmpdir(), 'ca-key dir-')); // a space in the directory
+    const keyPath = join(keyDir, "Finn's key"); // …and a quote in the file name
+    spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', keyPath, '-C', 'finn'], { encoding: 'utf8' });
+    const imp = await importKey(keyPath);
+    const finn = await addIdentity({ name: 'Finn', email: 'finn@x.com' });
+    await setPushKey(idOf(finn.name, finn.email), { path: imp.path, fingerprint: imp.fingerprint });
+
+    await applyIdentity(idOf(finn.name, finn.email), { source: 'cli', cwd: root });
+    const sshCommand = await getConfig('core.sshCommand', 'local', root);
+    // one quoted word — a quote inside it is closed, escaped and reopened (`'\''`)
+    expect(sshCommand).toBe(`ssh -i '${imp.path.replaceAll("'", `'\\''`)}' -o IdentitiesOnly=yes`);
+    expect(keyPathFromSshCommand(sshCommand)).toBe(imp.path);
+
+    // a repo configured like this resolves back to the same identity, binding untouched
+    const resolved = await resolveActive(root);
+    expect(resolved?.identity.email).toBe('finn@x.com');
+    expect((await getKeyBinding(idOf(finn.name, finn.email))).pushKey?.path).toBe(imp.path);
+
+    const r = await logoutIdentity({ source: 'cli', cwd: root, id: idOf(finn.name, finn.email) });
+    expect(r.cleared.sshCommand).toBe(true);
+    expect(await getConfig('core.sshCommand', 'local', root)).toBeUndefined();
     await rm(keyDir, { recursive: true, force: true });
   });
 

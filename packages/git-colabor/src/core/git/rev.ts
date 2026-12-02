@@ -22,6 +22,20 @@ export async function isRepo(cwd?: string): Promise<boolean> {
   return insideWorkTree(cwd);
 }
 
+/**
+ * Same repository, separator style and Windows case aside. Both sides are
+ * `git rev-parse --show-toplevel` output, but a stored root may have been
+ * written by another build of the tools (back- vs forward slashes).
+ */
+export function sameRepo(a: string | null | undefined, b: string | null | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  if (!a || !b) return false;
+  const key = (p: string): string => {
+    const k = p.replace(/\\/g, '/').replace(/\/+$/, '');
+    return platform === 'win32' ? k.toLowerCase() : k;
+  };
+  return key(a) === key(b);
+}
+
 export async function headSha(cwd?: string): Promise<string | undefined> {
   const r = await gitRaw(['rev-parse', 'HEAD'], { cwd });
   if (r.exitCode !== 0) return undefined;

@@ -29,7 +29,7 @@ import { setCommitSigning, signingStatus } from '../core/identity/sign.js';
 import { logoutIdentity } from '../core/identity/logout.js';
 import { appendAudit, readAudit } from '../core/logging/audit.js';
 import { agentFingerprints, keyInAgent, listAgent, loadKey, removeKey, verifyKey } from '../core/identity/agent.js';
-import { insideWorkTree } from '../core/git/rev.js';
+import { insideWorkTree, sameRepo, topLevel } from '../core/git/rev.js';
 import { repoStatus } from '../core/repo/status.js';
 import { resolveActive } from '../core/identity/resolve.js';
 import { auditLogPath, mapPath } from '../core/paths.js';
@@ -52,6 +52,7 @@ const AUDIT_SPEC = { valueFlags: ['--repo', '--since', '--tail'] };
 const APPLY_SPEC = { valueFlags: ['--name', '--email', '--ssh-command', '--source'] };
 const SET_SPEC = {
   valueFlags: ['--name', '--email', '--key', '--gpg-key', '--sign-key', '--scope', '--alias'],
+  multiFlags: ['--reserved-repo-add', '--reserved-repo-remove'],
   boolFlags: ['--no-key', '--no-gpg-key', '--no-sign-key', '--sign-commits', '--no-sign-commits', '--no-alias'],
 };
 const SIGN_SPEC = { valueFlags: [], boolFlags: ['--off'] };
@@ -88,6 +89,8 @@ function identityToJson(i: Identity, defaultId?: string, agentPrints?: Set<strin
       : null,
     fromConfig: !!i.fromConfig,
     scope: i.scope ?? 'machine',
+    /** canonical roots of the repos a project-scope identity is RESERVED for (see Identity.reservedRepos) */
+    reservedRepos: i.reservedRepos ?? [],
     isDefault: !!defaultId && ckey(i) === defaultId.toLowerCase(),
     /** the user turned commit signing on for this identity */
     signCommits: !!binding?.signCommits,
@@ -196,7 +199,15 @@ async function agentKey(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     ]);
   }
 
-  const askpassScriptPath = ctx.askpassScriptPath ? await (await import('../core/identity/apply.js')).ensureAskpassWrapper(ctx.askpassScriptPath) : undefined;
+  // what SSH_ASKPASS names for the ssh-keygen/ssh-add spawned HERE: the
+  // shell wrapper, except on Windows where those are native tools that
+  // cannot execve a script (the .cmd shim instead)
+  const wrappers = await import('../core/identity/apply.js');
+  const askpassScriptPath = ctx.askpassScriptPath
+    ? process.platform === 'win32'
+      ? await wrappers.ensureAskpassCmd(ctx.askpassScriptPath)
+      : await wrappers.ensureAskpassWrapper(ctx.askpassScriptPath)
+    : undefined;
   if (verify) {
     try {
       const verified = await verifyKey({ keyPath, fingerprint, askpassScriptPath, socketPath: ctx.socketPath, token: ctx.token });
@@ -312,24 +323,29 @@ async function add(p: CmdParsed): Promise<JsonResult> {
   const warnings: Warning[] = [];
   let encrypted: boolean | null = null;
   const keySource = p.values['--key'];
+  let imported: Awaited<ReturnType<typeof importKey>> | undefined;
   if (keySource) {
     if (!existsSync(keySource)) throw Errors.usage(`key file not found: ${keySource}`);
-    const imp = await importKey(keySource);
-    encrypted = imp.encrypted;
-    if (imp.encrypted) {
+    imported = await importKey(keySource);
+    encrypted = imported.encrypted;
+    if (imported.encrypted) {
       warnings.push({ code: 'encrypted-key', message: 'key is encrypted; it loads via the extension askpass session or an ssh-agent' });
     } else {
       warnings.push({ code: 'unencrypted-key', message: 'key is UNENCRYPTED — anyone who reads the key file can use it. Consider encrypting it.' });
     }
   }
   const identity = await addIdentity({ name, email, host: p.values['--host'] });
+  const id = idOf(identity.name, identity.email);
   // key is a PREFERENCE: record it in the bindings table, apply nothing here
-  if (keySource) {
-    const imp = await importKey(keySource);
-    await setPushKey(idOf(identity.name, identity.email), { path: imp.path, fingerprint: imp.fingerprint, ...(imp.encrypted ? { encrypted: true } : {}) });
+  if (imported) {
+    await setPushKey(id, { path: imported.path, fingerprint: imported.fingerprint, ...(imported.encrypted ? { encrypted: true } : {}) });
   }
-  if (p.bools.has('--default')) await setDefault(idOf(identity.name, identity.email));
-  return ok({ identity: identityToJson(identity, undefined, undefined, identity.keyBindings), encrypted }, warnings);
+  if (p.bools.has('--default')) await setDefault(id);
+  // the row as it stands NOW — addIdentity's object predates the binding
+  // (every store call re-reads the file), and the extension reads the key
+  // facts off this reply to ask for the passphrase right away
+  const current = imported ? await getIdentity(id) : identity;
+  return ok({ identity: identityToJson(current, undefined, undefined, current.keyBindings), encrypted }, warnings);
 }
 
 /**
@@ -369,7 +385,10 @@ async function rm(p: CmdParsed): Promise<JsonResult> {
   try {
     const identity = await getIdentity(id);
     email = identity.email;
-    wasImported = identity.scope === 'project'; // history-derived — hide so re-import cannot resurrect
+    // history-derived — hide so re-import cannot resurrect. One with a
+    // reserved repo (--reserved-repo-add) was placed by hand: removing it
+    // needs no hiding
+    wasImported = identity.scope === 'project' && !identity.reservedRepos?.length;
   } catch {
     // fall through — removeIdentity reports the not-found error
   }
@@ -386,7 +405,7 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
   const id = p.positionals[0];
   if (!id) {
     throw Errors.usage(
-      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s>',
+      'git colabor identity set <ref> --name <n> | --email <e> | --alias <a> | --no-alias | --key <path> | --no-key | --gpg-key <k> | --no-gpg-key | --sign-key <path> | --no-sign-key | --sign-commits | --no-sign-commits | --scope <s> | --reserved-repo-add <path> | --reserved-repo-remove <path>',
     );
   }
   await getIdentity(id); // validates existence
@@ -399,6 +418,34 @@ async function setIdentity(p: CmdParsed, ctx: IdCtx): Promise<JsonResult> {
     const s = p.values['--scope'];
     if (s !== 'machine' && s !== 'project') throw Errors.usage(`--scope must be machine|project, got "${s}"`);
     patch.scope = s;
+  }
+  // the RESERVED repos of a project-scope identity: ADDITIVE. Nothing is
+  // written unless asked for — a project identity is listed in every repo
+  // whose history knows it anyway; a reserved repo is one where it should
+  // appear before it has a single commit there. (The extension's "Where
+  // should it live?" folder entries pass the chosen folder.)
+  const adds = p.multi['--reserved-repo-add'] ?? [];
+  const removes = p.multi['--reserved-repo-remove'] ?? [];
+  if (adds.length > 0 || removes.length > 0) {
+    if (patch.scope === 'machine') {
+      throw Errors.usage('--reserved-repo-add/--reserved-repo-remove are for project scope — a machine-scope identity is listed in every repo anyway');
+    }
+    patch.scope = 'project'; // reservations only mean something there
+    // canonical top levels — the form `identity status` reports, so the two
+    // compare (a path that cannot even be entered is no repo)
+    const repoOf = async (p: string): Promise<string | undefined> =>
+      (await insideWorkTree(p).catch(() => false)) ? topLevel(p) : undefined;
+    const roots = await Promise.all(adds.map(repoOf));
+    const missing = adds.find((_, i) => roots[i] === undefined);
+    if (missing !== undefined) throw Errors.usage(`--reserved-repo-add "${missing}" is not inside a git repository`);
+    // a repo that is gone can still be released: its path compares as given
+    const gone = await Promise.all(removes.map(async (r) => (await repoOf(r)) ?? r));
+    const current = (await getIdentity(id)).reservedRepos ?? [];
+    const reserved = current.filter((r) => !gone.some((g) => sameRepo(r, g)));
+    for (const root of roots) {
+      if (root !== undefined && !reserved.some((r) => sameRepo(r, root))) reserved.push(root);
+    }
+    patch.reservedRepos = reserved.length > 0 ? reserved : undefined;
   }
   let keyTouched = false;
   if (p.bools.has('--no-key')) {
@@ -609,6 +656,9 @@ async function status(ctx: IdCtx): Promise<JsonResult> {
   const activeId = active ? ckey(active) : undefined;
 
   const hidden = new Set(await listHiddenEmails());
+  // reserved repos are additive and the tree reads them off each row
+  // (`reservedRepos`): which repos a project identity is listed in is decided
+  // there, where the repo's committers are known too
   const rows = identities
     .filter((i) => ckey(i) === activeId || !hidden.has(i.email.toLowerCase()))
     .map((i) => ({

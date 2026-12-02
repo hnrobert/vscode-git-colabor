@@ -17,6 +17,9 @@ type KeyOwner = { id: string; email: string; sshKeyPath?: string; gpgKey?: strin
 
 const FORMAT_LABEL: Record<string, string> = { openpgp: 'GPG', ssh: 'SSH', x509: 'X.509' };
 
+/** On Windows one key file is spelled with `\` in the store and with `/` in what git reports back. */
+const winSlashes = /\\/g;
+
 /**
  * What an identity signs with: its dedicated sign key wins (GPG or SSH from
  * the bindings table), else its GPG key, else its SSH auth key — mirrors the
@@ -56,8 +59,8 @@ export function overlayWindowSigning(file: SigningJson, win: WindowSigning): Sig
 /** Same key? Ignores a `.pub` suffix; a GPG key id matches the tail of its fingerprint. */
 export function sameKey(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false;
-  const x = a.trim().replace(/\.pub$/, '');
-  const y = b.trim().replace(/\.pub$/, '');
+  const x = a.trim().replace(/\.pub$/, '').replace(winSlashes, '/');
+  const y = b.trim().replace(/\.pub$/, '').replace(winSlashes, '/');
   if (x === y) return true;
   const hex = (k: string) => (/^(0x)?[0-9a-f]{8,}!?$/i.test(k) ? k.replace(/^0x/i, '').replace(/!$/, '').toUpperCase() : undefined);
   const hx = hex(x);
