@@ -58,7 +58,7 @@ The token for an `https` remote is the user's call, asked when it is entered (*A
 
 The username, host and choice are not secret and always survive. Whatever the choice, the token is **never** written to `identities.json`, a git config, `~/.git-credentials` or a remote URL, never appears on `argv`, and is never logged. It reaches git only as the answer to vscode.git's credential-provider hook — in memory, inside VS Code — for the **active** identity and only for the recorded host; any other prompt falls through to VS Code's own.
 
-What this does **not** control: after a successful push git itself hands the credentials it used to whatever `credential.helper` the user configured (`approve`), as it does for VS Code's built-in GitHub sign-in — a keychain helper may therefore remember the token outside this extension. Use *Never store* on machines where that matters, or a `credential.helper` that does not persist.
+git's own `credential.helper`s are taken out of the loop for the identity's host while it is active — the window's env config resets the helper list for that URL — so no helper, keychain or otherwise, receives the token from these pushes. They stay in effect for every other host.
 
 GPG commit signing never touches a passphrase either: the tool only records *which* key to sign with (`user.signingKey` = the key's fingerprint) and lists secret keys via `gpg --list-secret-keys --with-colons` (public metadata only). Unlocking stays with git → `gpg.program` → gpg-agent / pinentry.
 
@@ -90,7 +90,7 @@ Honest boundaries:
 3. **Audit log integrity** is mode-bit protection only — no signing or tamper-evidence. An attacker with your UID can edit history.
 4. **ssh-agent residency:** once you load a key into ssh-agent (the manual `identity agent` path), the decrypted key lives in the agent's memory until removed — that is ssh-agent's trust model, not this tool's.
 5. **`--json` output goes to stdout** like any CLI; if you pipe it into shared logs, that's your channel to secure. The envelope never contains key material or passphrases.
-6. **Remembered HTTPS tokens** are protected by VS Code's secret storage — its OS-keychain trust model, not this tool's — and git's own `credential.helper` may still store a token that authenticated a push (§3.1).
+6. **Remembered HTTPS tokens** are protected by VS Code's secret storage — its OS-keychain trust model, not this tool's (§3.1).
 
 ## 7. Reporting
 

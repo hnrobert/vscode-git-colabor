@@ -15,6 +15,7 @@ import { reconcile } from './reconcile/ReconcileController.js';
 import { SessionIdentityController } from './session/SessionIdentity.js';
 import { WindowAlwaysCoAuthors } from './coauthor/WindowAlwaysCoAuthors.js';
 import { HttpsAuthStore } from './https/HttpsAuthStore.js';
+import { credentialHelperBypass } from './session/credentials.js';
 import { registerHttpsAuthProvider } from './commands/httpsAuth.js';
 import { declaredCommands, manifestHash, reloadDecision } from './devReload.js';
 import type { StatusJson } from './types.js';
@@ -137,10 +138,35 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push({ dispose: () => sessionCtl.clear() });
 
+  // The identity whose HTTPS credentials are handed to git: the window's
+  // session identity, else the selected repo's (config-derived) active one.
+  const activeIdentityId = (): string | undefined => sessionCtl.get()?.id ?? provider.current?.activeIdentity?.id;
+  // While that identity has HTTPS credentials, git must not go through the
+  // user's own credential helpers for its host — they cannot work in some
+  // sessions (Git Credential Manager on a remote Windows host fails with
+  // "Unable to persist credentials" twice per push) and would otherwise
+  // file the identity's token as the machine's default (session/credentials.ts)
+  sessionCtl.credentialBypass = () => {
+    const id = activeIdentityId();
+    return credentialHelperBypass(id ? httpsAuth.get(id) : undefined);
+  };
+  httpsAuth.onChange = () => {
+    provider.refresh();
+    void sessionCtl.refresh();
+  };
+
   const scmSync = new ScmSync(git);
+  let bypassIdentity = activeIdentityId();
   context.subscriptions.push(
     provider.onDidReload.event((s) => {
       scmSync.sync(s?.selected ?? []);
+      // a config-derived active identity can change with the repo or its
+      // config — the credential-helper bypass follows it
+      const now = activeIdentityId();
+      if (now !== bypassIdentity) {
+        bypassIdentity = now;
+        void sessionCtl.refresh();
+      }
     }),
   );
 
@@ -210,7 +236,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let httpsProviderRegistered = false;
   const registerHttpsProvider = (): void => {
     if (httpsProviderRegistered) return;
-    const d = registerHttpsAuthProvider(git, httpsAuth, () => sessionCtl.get()?.id ?? provider.current?.activeIdentity?.id);
+    const d = registerHttpsAuthProvider(git, httpsAuth, activeIdentityId);
     if (!d) {
       logger.warn('vscode.git offers no credential provider hook — HTTPS identities will not be handed to git');
       return;

@@ -63,6 +63,13 @@ export class SessionIdentityController {
   private signingMode: 'identity' | 'off' | undefined;
   /** notified on every apply/clear so the tree can overlay + reload */
   onChange?: () => void;
+  /**
+   * Extra GIT_CONFIG pairs for this window, rebuilt with the identity: the
+   * credential-helper bypass for the active identity's HTTPS credentials
+   * (see credentials.ts). Read on every rebuild, so a changed record or a
+   * changed active identity only needs `refresh()`.
+   */
+  credentialBypass?: () => Array<[string, string]>;
 
   constructor(
     private readonly askpassScriptPath: string | undefined,
@@ -140,11 +147,22 @@ export class SessionIdentityController {
     this.log.info(`session identity cleared (${this.current?.name ?? 'signing only'})`);
     this.current = undefined;
     this.signingMode = undefined;
-    injectConfig([]);
     for (const k of ['GIT_SSH_COMMAND', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'])
       delete process.env[k];
-    this.mirrorToTerminals([]);
+    // the identity is gone, but the credential-helper bypass may still apply
+    // (a config-derived active identity's HTTPS credentials)
+    const pairs = this.credentialBypass?.() ?? [];
+    injectConfig(pairs);
+    this.mirrorToTerminals(pairs);
     this.onChange?.();
+  }
+
+  /**
+   * Re-inject after state OUTSIDE the identity changed — the HTTPS
+   * credential record of the active identity, or which identity is active.
+   */
+  async refresh(): Promise<void> {
+    await this.rebuild();
   }
 
   /** Rebuild the full env injection from the current identity + signing state. */
@@ -155,6 +173,7 @@ export class SessionIdentityController {
       pairs.push(['user.name', s.name], ['user.email', s.email]);
       if (s.sshCommand) pairs.push(['core.sshCommand', s.sshCommand]);
     }
+    pairs.push(...(this.credentialBypass?.() ?? []));
     const sign = this.signing();
     if (sign === 'off') {
       pairs.push(['commit.gpgsign', 'false']);

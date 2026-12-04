@@ -9,6 +9,8 @@ vi.mock('vscode', () => ({}));
 import { colaborDir } from '../../src/askpass/AskpassServer.js';
 import { SessionIdentityController } from '../../src/session/SessionIdentity.js';
 import { signWrapperScript, sshCommandFor } from '../../src/session/shell.js';
+import { credentialHelperBypass } from '../../src/session/credentials.js';
+import type { HttpsAuthRecord } from '../../src/https/HttpsAuthStore.js';
 
 const fakeLog = { info() {}, warn() {} };
 /** every variable the controller may touch — snapshotted, so no test leaks a session into the next */
@@ -81,5 +83,60 @@ describe('SessionIdentityController — what it injects for a keyed identity', (
     ctl.clear();
     expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
     for (const k of MANAGED) expect(process.env[k]).toBe(snapshot[k]);
+  });
+});
+
+describe('SessionIdentityController — the credential-helper bypass for HTTPS identities', () => {
+  it("while the active identity has HTTPS credentials for a host, git's own credential helpers are off for that host", async () => {
+    let record: HttpsAuthRecord = { username: 'robert', host: 'itgitlab.nottingham.edu.cn', mode: 'remember' };
+    ctl.credentialBypass = () => credentialHelperBypass(record);
+    await ctl.apply({ id: 'x', name: 'Robert', email: 'robert@x.com' });
+
+    const env = injected();
+    // an empty helper value resets the helper list for matching URLs
+    expect(env['credential.https://itgitlab.nottingham.edu.cn.helper']).toBe('');
+    expect(env['credential.http://itgitlab.nottingham.edu.cn.helper']).toBe('');
+    expect(env['user.email']).toBe('robert@x.com'); // rides next to the identity
+    expect(Object.keys(env).some((k) => k.includes('github'))).toBe(false); // other hosts keep their helpers
+
+    // a changed record — or a different active identity — needs only refresh()
+    record = { username: 'robert', host: 'gitlab.com', mode: 'session' };
+    await ctl.refresh();
+    const next = injected();
+    expect(next['credential.https://gitlab.com.helper']).toBe('');
+    expect(next['credential.https://itgitlab.nottingham.edu.cn.helper']).toBeUndefined();
+    expect(next['user.email']).toBe('robert@x.com');
+  });
+
+  it('works with no session identity at all (a config-derived active identity) and outlives clear()', async () => {
+    ctl.credentialBypass = () => credentialHelperBypass({ username: 'u', host: 'gitlab.example.com', mode: 'ask' });
+    await ctl.refresh();
+    expect(process.env.GIT_CONFIG_COUNT).toBe('2');
+    expect(injected()['credential.https://gitlab.example.com.helper']).toBe('');
+
+    await ctl.apply({ id: 'x', name: 'Robert', email: 'robert@x.com' });
+    ctl.clear(); // the session identity is gone; a config-derived one may still own the credentials
+    expect(process.env.GIT_SSH_COMMAND).toBeUndefined();
+    expect(injected()).toEqual({
+      'credential.https://gitlab.example.com.helper': '',
+      'credential.http://gitlab.example.com.helper': '',
+    });
+  });
+
+  it('no HTTPS credentials → nothing injected', async () => {
+    ctl.credentialBypass = () => credentialHelperBypass(undefined);
+    await ctl.refresh();
+    expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
+  });
+});
+
+describe('credentialHelperBypass', () => {
+  it('a recorded host resets the helper list for that host only; "any host" for every URL', () => {
+    expect(credentialHelperBypass(undefined)).toEqual([]);
+    expect(credentialHelperBypass({ username: 'u', host: 'itgitlab.example.edu', mode: 'remember' })).toEqual([
+      ['credential.https://itgitlab.example.edu.helper', ''],
+      ['credential.http://itgitlab.example.edu.helper', ''],
+    ]);
+    expect(credentialHelperBypass({ username: 'u', host: '', mode: 'session' })).toEqual([['credential.helper', '']]);
   });
 });
