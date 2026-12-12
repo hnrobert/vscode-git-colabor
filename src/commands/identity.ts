@@ -24,6 +24,7 @@ import { generateKeyWizard, pasteKeyWizard } from '../ssh/keyWizard.js';
 import { identityConfigScopes, clearIdentityConfig } from '../ssh/gitConfig.js';
 import { warnSigningMismatch } from './signing.js';
 import { describeSigning, identitySigningKey } from '../session/signing.js';
+import { keyLabel } from '../session/keyLabel.js';
 
 /**
  * DEFAULT use flow. What the default Use writes follows gitColabor.useTarget:
@@ -180,9 +181,9 @@ async function applySessionIdentity(deps: CommandDeps, id: string): Promise<void
     !deps.sessionPassphrases.has(identity.sshKeyFingerprint)
   ) {
     const pass = await vscode.window.showInputBox({
-      prompt: `Passphrase for key ${identity.sshKeyFingerprint}`,
+      prompt: `Passphrase for ${keyLabel(identity.sshKeyPath, identity.sshKeyFingerprint)}`,
       password: true,
-      placeHolder: keyPromptCancel() === 'degrade' ? 'Esc applies the identity without the key' : undefined,
+      placeHolder: keyPromptCancel() === 'degrade' ? 'Esc: apply the identity without the key' : undefined,
     });
     if (pass === undefined || pass === '') {
       if (keyPromptCancel() === 'cancel') return; // abort — nothing applied
@@ -198,7 +199,7 @@ async function applySessionIdentity(deps: CommandDeps, id: string): Promise<void
         deps.sessionPassphrases.delete(identity.sshKeyFingerprint);
         // wrong passphrase re-prompts once; a second failure follows the setting
         const retry = await vscode.window.showInputBox({
-          prompt: `Wrong passphrase — retry for key ${identity.sshKeyFingerprint}${reason ? ` (${reason})` : ''}`,
+          prompt: `Wrong passphrase — retry for ${keyLabel(identity.sshKeyPath, identity.sshKeyFingerprint)}${reason ? ` (${reason})` : ''}`,
           password: true,
         });
         if (retry === undefined || retry === '') {
@@ -259,15 +260,15 @@ type UseResult = Extract<JsonResult, { ok: true }> | Extract<JsonResult, { ok: f
  * session store needs a passphrase for push-time askpass. Returns the
  * fingerprint to prompt for.
  */
-function needsPassphrase(r: UseResult): string | undefined {
+function needsPassphrase(r: UseResult): { fingerprint: string; path?: string } | undefined {
   if (!r.ok) return undefined;
   const d = r.data as {
-    identity?: { hasKey?: boolean; keyEncrypted?: boolean; sshKeyFingerprint?: string };
+    identity?: { hasKey?: boolean; keyEncrypted?: boolean; sshKeyFingerprint?: string; sshKeyPath?: string };
     agent?: { inAgent: boolean } | null;
   };
   const i = d.identity;
   if (i?.hasKey && i.keyEncrypted && i.sshKeyFingerprint && d.agent && !d.agent.inAgent) {
-    return i.sshKeyFingerprint;
+    return { fingerprint: i.sshKeyFingerprint, path: i.sshKeyPath };
   }
   return undefined;
 }
@@ -306,10 +307,11 @@ async function applyUse(deps: CommandDeps, id: string, opts: { scope: 'local' | 
     // key (this connection), bank it for push-time askpass, and verify it
     // WITHOUT loading into any agent (`identity agent --verify`). Cancel or
     // wrong passphrase leaves the config applied WITHOUT the key (degrade).
-    const fp = needsPassphrase(r);
-    if (fp && !deps.sessionPassphrases.has(fp)) {
+    const need = needsPassphrase(r);
+    if (need && !deps.sessionPassphrases.has(need.fingerprint)) {
+      const fp = need.fingerprint;
       const pass = await vscode.window.showInputBox({
-        prompt: `Passphrase for key ${fp}`,
+        prompt: `Passphrase for ${keyLabel(need.path, fp)}`,
         password: true,
       });
       if (pass === undefined) {
@@ -374,7 +376,7 @@ export async function toggleAgentKey(deps: CommandDeps, item: unknown, action: '
     !deps.sessionPassphrases.has(identity.sshKeyFingerprint)
   ) {
     const pass = await vscode.window.showInputBox({
-      prompt: `Passphrase for key ${identity.sshKeyFingerprint}`,
+      prompt: `Passphrase for ${keyLabel(identity.sshKeyPath, identity.sshKeyFingerprint)}`,
       password: true,
     });
     if (pass === undefined) return;
@@ -531,13 +533,13 @@ async function pickFromGitHub(): Promise<{ name: string; email: string } | undef
  */
 export async function promptKeyPassphrase(
   deps: CommandDeps,
-  identity: Pick<IdentityJson, 'keyEncrypted' | 'sshKeyFingerprint'> | undefined,
+  identity: Pick<IdentityJson, 'keyEncrypted' | 'sshKeyFingerprint' | 'sshKeyPath'> | undefined,
   via: string,
 ): Promise<void> {
   const fp = identity?.sshKeyFingerprint;
   if (!identity?.keyEncrypted || !fp || deps.sessionPassphrases.has(fp)) return;
   const pass = await vscode.window.showInputBox({
-    prompt: `Passphrase for key ${fp}`,
+    prompt: `Passphrase for ${keyLabel(identity.sshKeyPath, fp)}`,
     password: true,
   });
   // an empty string is no passphrase for an ENCRYPTED key — banking it would

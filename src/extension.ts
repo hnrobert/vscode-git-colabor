@@ -16,6 +16,7 @@ import { SessionIdentityController } from './session/SessionIdentity.js';
 import { WindowAlwaysCoAuthors } from './coauthor/WindowAlwaysCoAuthors.js';
 import { HttpsAuthStore } from './https/HttpsAuthStore.js';
 import { credentialHelperBypass } from './session/credentials.js';
+import { keyLabel, keyPathFor } from './session/keyLabel.js';
 import { registerHttpsAuthProvider } from './commands/httpsAuth.js';
 import { declaredCommands, manifestHash, reloadDecision } from './devReload.js';
 import type { StatusJson } from './types.js';
@@ -42,9 +43,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // included) surfaces unchanged.
     promptFor: async (fp) => {
       const pass = await vscode.window.showInputBox({
-        prompt: `SSH key passphrase (push in progress) — key ${fp}`,
+        prompt: `SSH key passphrase (push in progress) — ${keyLabel(keyPathFor(provider.current, fp), fp)}`,
         password: true,
-        placeHolder: 'Esc lets git handle it',
         ignoreFocusOut: true,
       });
       if (pass && pass.length > 0) {
@@ -530,7 +530,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
     promptedKeys.add(fp);
     const pass = await vscode.window.showInputBox({
-      prompt: `Passphrase for ${active.name}'s key ${fp}`,
+      prompt: `Passphrase for ${active.name}'s key ${keyLabel(active.sshKeyPath, fp)}`,
       password: true,
     });
     if (pass === undefined || !status?.repo) {

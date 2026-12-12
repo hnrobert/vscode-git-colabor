@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path';
 import { rowIdentityId, run, type CommandDeps } from './shared.js';
 import { signingMismatchAction } from '../config.js';
 import { describeSigning, identitySigningKey, signingMatch } from '../session/signing.js';
+import { keyLabel } from '../session/keyLabel.js';
 import { globalConfigKeyPaths } from '../ssh/gitConfig.js';
 import { pickKeyFile, type KeyFileCandidate } from '../ssh/pickKeyFile.js';
 import type { GpgKeyJson, IdentityJson } from '../types.js';
@@ -177,10 +178,11 @@ async function signWithIdentityKey(deps: CommandDeps, identity: IdentityJson): P
 async function ensurePassphrase(deps: CommandDeps, identity: IdentityJson): Promise<boolean> {
   const signKey = identity.signKey?.format === 'ssh' ? identity.signKey : undefined;
   const fp = signKey?.fingerprint || identity.sshKeyFingerprint;
+  const path = signKey?.fingerprint ? signKey.path : identity.sshKeyPath;
   const encrypted = signKey ? !!signKey.encrypted : !!identity.keyEncrypted;
   if (!encrypted || !fp || identity.inAgent || deps.sessionPassphrases.has(fp)) return true;
   const pass = await vscode.window.showInputBox({
-    prompt: `Passphrase for key ${fp}`,
+    prompt: `Passphrase for ${keyLabel(path, fp)}`,
     password: true,
   });
   if (pass === undefined) return false;
