@@ -254,11 +254,6 @@
         "category": "Git Colabor"
       },
       {
-        "command": "gitColabor._forgetIdentityHttpsAuth",
-        "title": "Forget HTTPS Credentials",
-        "category": "Git Colabor"
-      },
-      {
         "command": "gitColabor._addIdentityKey",
         "title": "Add SSH Key for Identity…",
         "category": "Git Colabor"
@@ -390,11 +385,6 @@
           "group": "3_key@0"
         },
         {
-          "command": "gitColabor._forgetIdentityHttpsAuth",
-          "when": "viewItem =~ /^(identity|active-identity).*-h/",
-          "group": "3_key@0.5"
-        },
-        {
           "command": "gitColabor._addIdentityKey",
           "when": "viewItem =~ /^(identity|active-identity)(?!.*-k)/",
           "group": "3_key@1"
@@ -511,10 +501,6 @@
         },
         {
           "command": "gitColabor._changeIdentityHttpsAuth",
-          "when": "false"
-        },
-        {
-          "command": "gitColabor._forgetIdentityHttpsAuth",
           "when": "false"
         },
         {

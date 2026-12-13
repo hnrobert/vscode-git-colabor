@@ -18,7 +18,7 @@ import {
   unsetGlobalConfig,
 } from './identity.js';
 import { showHiddenIdentities, soloCoAuthors, toggleAlwaysCoAuthor, toggleCoAuthor } from './coauthor.js';
-import { changeHttpsAuth, forgetHttpsAuth } from './httpsAuth.js';
+import { changeHttpsAuth } from './httpsAuth.js';
 import { doctor, showAudit } from './misc.js';
 import { startCommitSigning, stopCommitSigning } from './signing.js';
 
@@ -85,11 +85,10 @@ export function registerCommands(context: vscode.ExtensionContext, deps: Command
   reg('gitColabor._changeIdentityEmail', (item) => modifyIdentityField(deps, item, 'email'));
 
   // Right-click key section: HTTPS credentials (Add before any are recorded,
-  // Change after — the menu picks by the row's -h bit), add (key-less
-  // identities) / change, agent, signing.
+  // Change after — the menu picks by the row's -h bit; both open the same
+  // small menu), add (key-less identities) / change, agent, signing.
   reg('gitColabor._addIdentityHttpsAuth', (item) => changeHttpsAuth(deps, item));
   reg('gitColabor._changeIdentityHttpsAuth', (item) => changeHttpsAuth(deps, item));
-  reg('gitColabor._forgetIdentityHttpsAuth', (item) => forgetHttpsAuth(deps, item));
   reg('gitColabor._addIdentityKey', (item) => modifyIdentityField(deps, item, 'key', { allowClearKey: false }).then(refresh));
   reg('gitColabor._changeIdentityKey', (item) => modifyIdentityField(deps, item, 'key').then(refresh));
 
