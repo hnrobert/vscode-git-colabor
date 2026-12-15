@@ -1,0 +1,2 @@
+# the agent relay runs under Git for Windows' perl (an MSYS program): CRLF line endings would break it
+*.pl text eol=lf

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { SignKeyJson, SigningJson } from '../types.js';
+import { agentUnlocksForGit } from './shell.js';
 
 /** A concrete key to sign commits with. */
 export type SigningKey = { format: 'openpgp' | 'ssh'; key: string };
@@ -24,23 +25,26 @@ const winSlashes = /\\/g;
  * What an identity signs with: its dedicated sign key wins (GPG or SSH from
  * the bindings table), else its GPG key, else its SSH auth key — mirrors the
  * CLI's signingConfigFor. Agent-held SSH keys sign via the `.pub` half
- * (`ssh-keygen -Y sign` consults the agent only for a public key path).
+ * (`ssh-keygen -Y sign` consults the agent only for a public key path) —
+ * but only where git's ssh-keygen reaches that agent; elsewhere the private
+ * file (askpass) is all that can sign.
  */
 export function identitySigningKey(
   i: { hasKey?: boolean; sshKeyPath?: string; sshKeyFingerprint?: string; inAgent?: boolean; gpgKey?: string; signKey?: SignKeyJson | null },
   exists: (path: string) => boolean = existsSync,
+  agentUnlocks: (inAgent: boolean | undefined) => boolean = agentUnlocksForGit,
 ): SigningKey | undefined {
   const sk = i.signKey;
   if (sk?.format === 'openpgp' && sk.key) return { format: 'openpgp', key: sk.key };
   if (sk?.format === 'ssh' && sk.path) {
     const pub = `${sk.path}.pub`;
-    const agentHoldsIt = i.inAgent && (!sk.fingerprint || !i.sshKeyFingerprint || sk.fingerprint === i.sshKeyFingerprint);
+    const agentHoldsIt = agentUnlocks(i.inAgent) && (!sk.fingerprint || !i.sshKeyFingerprint || sk.fingerprint === i.sshKeyFingerprint);
     return { format: 'ssh', key: agentHoldsIt && exists(pub) ? pub : sk.path };
   }
   if (i.gpgKey) return { format: 'openpgp', key: i.gpgKey };
   if (!i.hasKey || !i.sshKeyPath) return undefined;
   const pub = `${i.sshKeyPath}.pub`;
-  return { format: 'ssh', key: i.inAgent && exists(pub) ? pub : i.sshKeyPath };
+  return { format: 'ssh', key: agentUnlocks(i.inAgent) && exists(pub) ? pub : i.sshKeyPath };
 }
 
 /**

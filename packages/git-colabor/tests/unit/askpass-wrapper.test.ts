@@ -28,7 +28,7 @@ describe('ensureAskpassCmd — the Windows askpass shim for the native tools', (
     const p = await ensureAskpassCmd(helper);
     expect(p).toBe(join(dataDir(), 'askpass-wrapper.cmd'));
     const content = readFileSync(p, 'utf8');
-    expect(content.startsWith('@echo off\r\n"')).toBe(true);
+    expect(content.startsWith('@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"')).toBe(true);
     expect(content.endsWith('" %*\r\n')).toBe(true);
     expect(content).toContain('askpass.cjs');
     expect([...content].every((c) => c.charCodeAt(0) < 128)).toBe(true);

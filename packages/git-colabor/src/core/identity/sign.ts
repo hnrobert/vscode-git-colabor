@@ -12,7 +12,7 @@ import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import type { Identity, Source } from '../types.js';
-import { signWrapperScript, toShellPath } from '../git/shell.js';
+import { agentUnlocksForGit, gitAgentSocket, signWrapperScript, toShellPath } from '../git/shell.js';
 
 async function safeTopLevel(cwd?: string): Promise<string | undefined> {
   try {
@@ -37,7 +37,7 @@ async function safeTopLevel(cwd?: string): Promise<string | undefined> {
 export async function ensureSignWrapper(askpassScriptPath?: string): Promise<string> {
   const wrapperPath = join(dataDir(), 'sign-wrapper.sh');
   const askpass = askpassScriptPath ? await ensureAskpassWrapper(askpassScriptPath) : join(dataDir(), 'askpass-wrapper.sh');
-  const content = signWrapperScript(askpass);
+  const content = signWrapperScript(askpass, process.platform, gitAgentSocket());
   if (existsSync(wrapperPath)) {
     const existing = await readFile(wrapperPath, 'utf8');
     if (existing === content) return wrapperPath;
@@ -52,10 +52,12 @@ export async function ensureSignWrapper(askpassScriptPath?: string): Promise<str
  * with a PRIVATE key path loads the file (askpass prompt for encrypted keys —
  * it never consults ssh-agent); with a PUBLIC key path it looks the key up in
  * ssh-agent instead. So when the key is agent-held and the `.pub` sibling
- * exists, sign via the public half — no passphrase involved.
+ * exists, sign via the public half — no passphrase involved. Only where that
+ * agent is one git's ssh-keygen can reach (agentUnlocksForGit): where it is
+ * not, a public path would leave the commit unsigned.
  */
-async function signingKeyPath(sshKeyPath: string, fingerprint?: string): Promise<string> {
-  if (fingerprint && (await keyInAgent(fingerprint))) {
+export async function signingKeyPath(sshKeyPath: string, fingerprint?: string): Promise<string> {
+  if (fingerprint && agentUnlocksForGit(await keyInAgent(fingerprint))) {
     const pub = `${sshKeyPath}.pub`;
     if (existsSync(pub)) return pub;
   }

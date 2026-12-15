@@ -53,8 +53,9 @@ export class IdentityTreeProvider implements vscode.TreeDataProvider<ColaborItem
   private readonly reloadRetry = new ReloadRetry(() => void this.reload().catch(() => {}));
   /** window-scoped always-co-authors (set at activation); drives the -aw row bit */
   windowAlways?: { isPinned(email: string): boolean };
-  /** set at activation: is this identity's encrypted key locked (no agent copy,
-   *  no banked passphrase)? The ACTIVE row swaps ✓ for a green warning. */
+  /** set at activation: is this identity's encrypted key locked (no agent git's
+   *  ssh can reach holds it, no banked passphrase)? The ACTIVE row swaps ✓ for a
+   *  green warning. */
   keyLocked?: (row: StatusIdentityJson) => boolean;
   /** set at activation: each identity's HTTPS credentials (username/host/mode
    *  + whether a token is on hand) — what green means on an https remote */

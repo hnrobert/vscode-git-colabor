@@ -1,10 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // SessionIdentityController touches vscode only in its types
 vi.mock('vscode', () => ({}));
+
+// the agent relay (Windows): while it serves, git's ssh can use the agent —
+// its socket goes into the ssh command and the sign wrapper, and an
+// agent-held key signs through its public half. `relay.up` is its switch.
+const relay = vi.hoisted(() => ({ up: false }));
+vi.mock('../../src/session/shell.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/session/shell.js')>()),
+  gitAgentSocket: () => (relay.up ? '/c/Users/me/AppData/Roaming/git-colabor/agent.sock' : undefined),
+  agentUnlocksForGit: (inAgent: boolean | undefined) => relay.up && inAgent === true,
+}));
 
 import { colaborDir } from '../../src/askpass/AskpassServer.js';
 import { SessionIdentityController } from '../../src/session/SessionIdentity.js';
@@ -75,7 +85,7 @@ describe('SessionIdentityController — what it injects for a keyed identity', (
 
     const env = injected();
     const askpass = join(colaborDir(), 'askpass-wrapper.sh');
-    expect(env['core.sshCommand']).toBe(`SSH_ASKPASS="${askpass}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh -i '${key.replaceAll("'", `'\\''`)}' -o IdentitiesOnly=yes`);
+    expect(env['core.sshCommand']).toBe(`SSH_ASKPASS="${askpass}" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh -i '${key.replaceAll("'", `'\\''`)}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`);
     expect(env['core.sshCommand']).toBe(sshCommandFor(key, { askpassWrapper: askpass }));
     expect(env['gpg.format']).toBe('ssh');
     expect(env['user.signingKey']).toBe(key);
@@ -148,5 +158,32 @@ describe('credentialHelperBypass', () => {
       ['credential.http://itgitlab.example.edu.helper', ''],
     ]);
     expect(credentialHelperBypass({ username: 'u', host: '', mode: 'session' })).toEqual([['credential.helper', '']]);
+  });
+});
+
+describe('SessionIdentityController — what git sees follows the agent relay', () => {
+  it('the ssh command and the sign wrapper name the relay socket once it serves — a refresh is all it takes', async () => {
+    // a key the agent holds
+    const key = join(tmp, "Robert's keys", 'id_work');
+    await mkdir(join(tmp, "Robert's keys"), { recursive: true });
+    await writeFile(`${key}.pub`, 'ssh-ed25519 AAAA me');
+    relay.up = false;
+    await ctl.apply({ id: 'x', name: 'Robert', email: 'robert@x.com', hasKey: true, sshKeyPath: key, inAgent: true, signCommits: true });
+
+    const before = injected();
+    const askpass = join(colaborDir(), 'askpass-wrapper.sh');
+    expect(before['core.sshCommand']).toBe(sshCommandFor(key, { askpassWrapper: askpass }));
+    expect(before['user.signingKey']).toBe(key); // the private file: git cannot reach the agent yet
+    expect(await readFile(join(colaborDir(), 'sign-wrapper.sh'), 'utf8')).not.toContain('SSH_AUTH_SOCK');
+
+    relay.up = true; // the relay came up after the apply
+    await ctl.refresh();
+    const socket = "'/c/Users/me/AppData/Roaming/git-colabor/agent.sock'";
+    const after = injected();
+    expect(after['core.sshCommand']).toBe(`SSH_AUTH_SOCK=${socket} ${before['core.sshCommand']}`);
+    expect(process.env.GIT_SSH_COMMAND).toBe(after['core.sshCommand']);
+    expect(after['user.signingKey']).toBe(`${key}.pub`); // the agent's copy signs now
+    expect(await readFile(join(colaborDir(), 'sign-wrapper.sh'), 'utf8')).toContain(`SSH_AUTH_SOCK=${socket} SSH_ASKPASS=`);
+    relay.up = false;
   });
 });

@@ -191,25 +191,32 @@ export async function verifyKey(opts: {
   env.GIT_COLABOR_ASKPASS_SOCK = opts.socketPath;
   env.GIT_COLABOR_ASKPASS_TOKEN = opts.token;
   env.GIT_COLABOR_FINGERPRINT = opts.fingerprint;
-  const verifyQuiet = (args: string[]): Promise<{ code: number; stderr: string }> =>
+  const verifyQuiet = (args: string[]): Promise<{ code: number; stderr: string; stopped: boolean }> =>
     new Promise((resolve) => {
       const child = spawn('ssh-keygen', args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
       let err = '';
+      let stopped = false; // killed HERE, before it could exit: there is no exit code to report
       child.stderr.on('data', (d) => {
         err += d.toString('utf8');
         // the verdict can land before the exit: Windows' inbox ssh-keygen
         // reports "incorrect passphrase" and then never exits — the 10 s
         // timer would turn every wrong passphrase into a 10 s wait
-        if (WRONG_PASSPHRASE_RE.test(err)) child.kill('SIGKILL');
+        if (!stopped && WRONG_PASSPHRASE_RE.test(err)) {
+          stopped = true;
+          child.kill('SIGKILL');
+        }
       });
-      const killTimer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      const killTimer = setTimeout(() => {
+        stopped = true;
+        child.kill('SIGKILL');
+      }, 10_000);
       child.on('error', () => {
         clearTimeout(killTimer);
-        resolve({ code: 127, stderr: 'ssh-keygen spawn failed' });
+        resolve({ code: 127, stderr: 'ssh-keygen spawn failed', stopped: false });
       });
       child.on('close', (c) => {
         clearTimeout(killTimer);
-        resolve({ code: c ?? 127, stderr: err });
+        resolve({ code: c ?? 127, stderr: err, stopped });
       });
     });
   // single classic form: ssh-keygen has no passphrase on argv, stdin is
@@ -222,5 +229,6 @@ export async function verifyKey(opts: {
   // distinguish "the bridge had nothing" (wrong/absent passphrase in the
   // session store) from an ssh-level failure — the helper prints its
   // actionable line to stderr on an empty answer
-  throw new Error(`verify failed (exit ${r.code}): ${r.stderr.trim().split('\n')[0].slice(0, 160)}`);
+  const reason = r.stderr.trim().split('\n')[0].slice(0, 160) || 'ssh-keygen did not finish';
+  throw new Error(`verify failed${r.stopped ? '' : ` (exit ${r.code})`}: ${reason}`);
 }

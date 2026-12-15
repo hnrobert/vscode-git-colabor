@@ -11,7 +11,7 @@ import { keyUsable, fingerprintOfFile } from './keys.js';
 import { disableSigning, writeIdentitySigning } from './sign.js';
 import { discoverSessionBridge } from '../secrets/session-bridge.js';
 import { getEffectiveConfig, getConfig } from '../git/config.js';
-import { askpassCmdScript, askpassWrapperScript, sshCommandFor } from '../git/shell.js';
+import { askpassCmdScript, askpassWrapperScript, gitAgentSocket, sshCommandFor } from '../git/shell.js';
 import type { Identity, Source } from '../types.js';
 
 export type ApplyOpts = {
@@ -166,6 +166,7 @@ export async function applyIdentity(
       const bridge = (opts.socketPath && opts.token) || discoverSessionBridge();
       sshCommand = sshCommandFor(push.path, {
         askpassWrapper: opts.askpassScriptPath && bridge ? await ensureAskpassWrapper(opts.askpassScriptPath) : undefined,
+        agentSocket: gitAgentSocket(),
       });
     } else {
       keyMissing = true;

@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { CliLogger } from '../cli/CliClient.js';
+import { pidIsAlive } from '../session/shell.js';
 
 export type AskpassDeps = {
   sessionId: string;
@@ -132,17 +133,6 @@ function constantTimeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ab, bb);
 }
 
-function pidIsAlive(pid: unknown): boolean {
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    // EPERM = exists but owned by another user; ESRCH = dead
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
 const SOCKET_NAME_RE = /^askpass-[\w.-]+\.sock$/;
 const PIPE_RE = /^\\\\\.\\pipe\\git-colabor-askpass-[\w.-]+$/;
 
@@ -202,7 +192,7 @@ export async function sweepSessionFiles(
         // unrelated process. A named pipe has no file to check: it exists
         // exactly as long as its server process does.
         const stale =
-          !pidIsAlive(parsed.pid) ||
+          !(typeof parsed.pid === 'number' && pidIsAlive(parsed.pid)) ||
           kind === undefined ||
           (kind === 'socket' && (endpoint === undefined || !existsSync(endpoint)));
         if (!stale) {

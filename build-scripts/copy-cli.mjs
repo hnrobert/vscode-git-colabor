@@ -28,3 +28,9 @@ if (missing.length > 0) {
   console.error(`[copy-cli] CLI bundle missing — run \`pnpm -C packages/git-colabor build\` first: ${missing.join(', ')}`);
   process.exit(1);
 }
+
+// The Windows agent relay is source, not a build artifact — but the extension
+// reads everything it spawns from resources/, so it travels the same way.
+const relay = 'agent-relay.pl';
+await cp(resolve(extRoot, 'src', 'agent', relay), join(dest, relay));
+console.log(`[copy-cli] resources/${relay}  ←  src/agent/${relay}`);

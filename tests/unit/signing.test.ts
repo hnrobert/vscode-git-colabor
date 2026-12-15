@@ -6,6 +6,7 @@ import {
   sameKey,
   signingMatch,
 } from '../../src/session/signing.js';
+import { gitSshReachesAgent } from '../../src/session/shell.js';
 import type { SigningJson } from '../../src/types.js';
 
 const off: SigningJson = { enabled: false, key: null, format: 'openpgp', scope: null, origin: null };
@@ -22,14 +23,38 @@ const alice = { id: 'a', email: 'alice@x.com', sshKeyPath: '/k/id_alice', gpgKey
 const bob = { id: 'b', email: 'bob@x.com', sshKeyPath: '/k/id_bob' };
 
 describe('identitySigningKey', () => {
+  /** what the gate is asked — does an agent holding the key spare the passphrase? */
+  const agentGitReaches = (inAgent: boolean | undefined): boolean => inAgent === true; // macOS / Linux: ssh-add and git's ssh share one agent
+  const agentOutOfReach = (): boolean => false; // Windows: git's ssh cannot reach the ssh-agent service
+  const pubExists = (p: string): boolean => p === '/k/id.pub';
+
   it('prefers a bound GPG key over the SSH key', () => {
     expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', gpgKey: 'FPR' })).toEqual({ format: 'openpgp', key: 'FPR' });
   });
 
   it('signs an agent-held SSH key through its .pub half', () => {
-    const exists = (p: string) => p === '/k/id.pub';
-    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: true }, exists)).toEqual({ format: 'ssh', key: '/k/id.pub' });
-    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: false }, exists)).toEqual({ format: 'ssh', key: '/k/id' });
+    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: true }, pubExists, agentGitReaches)).toEqual({
+      format: 'ssh',
+      key: '/k/id.pub',
+    });
+    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: false }, pubExists, agentGitReaches)).toEqual({
+      format: 'ssh',
+      key: '/k/id',
+    });
+  });
+
+  it("on Windows the agent is out of git's reach — even an agent-held key signs through the private file", () => {
+    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: true }, pubExists, agentOutOfReach)).toEqual({
+      format: 'ssh',
+      key: '/k/id',
+    });
+  });
+
+  it("which agent counts is this machine's call by default", () => {
+    expect(identitySigningKey({ hasKey: true, sshKeyPath: '/k/id', inAgent: true }, pubExists)).toEqual({
+      format: 'ssh',
+      key: gitSshReachesAgent() ? '/k/id.pub' : '/k/id',
+    });
   });
 
   it('has nothing to sign with when the identity has no key', () => {

@@ -43,7 +43,6 @@ function topHelp(): string {
     '                               | --gpg-key <key> | --no-gpg-key   (GPG key to sign with)',
     '  git colabor identity sign <id> | sign [id] --off   (opt-in commit signing; GPG key if bound, else SSH)',
     '  git colabor identity gpg-keys             (secret GPG keys usable for signing)',
-    '  git colabor identity disable <id>        (deactivate on key/passphrase failure)',
     '  git colabor identity rm <id>',
     '  git colabor identity logout [id]',
     '  git colabor identity status',

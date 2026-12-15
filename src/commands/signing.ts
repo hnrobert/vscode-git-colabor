@@ -5,6 +5,7 @@ import { rowIdentityId, run, type CommandDeps } from './shared.js';
 import { signingMismatchAction } from '../config.js';
 import { describeSigning, identitySigningKey, signingMatch } from '../session/signing.js';
 import { keyLabel } from '../session/keyLabel.js';
+import { passphraseCovered } from '../session/keyLock.js';
 import { globalConfigKeyPaths } from '../ssh/gitConfig.js';
 import { pickKeyFile, type KeyFileCandidate } from '../ssh/pickKeyFile.js';
 import type { GpgKeyJson, IdentityJson } from '../types.js';
@@ -171,16 +172,17 @@ async function signWithIdentityKey(deps: CommandDeps, identity: IdentityJson): P
 }
 
 /**
- * Encrypted SSH key not in the agent and nothing banked → collect the
- * passphrase now; commit-time signing reads it through the askpass bridge.
- * Uses the SIGN key's facts when one is bound, else the auth key's.
+ * Encrypted SSH key held by no agent git's ssh-keygen can reach and nothing
+ * banked → collect the passphrase now; commit-time signing reads it through
+ * the askpass bridge. Uses the SIGN key's facts when one is bound, else the
+ * auth key's.
  */
 async function ensurePassphrase(deps: CommandDeps, identity: IdentityJson): Promise<boolean> {
   const signKey = identity.signKey?.format === 'ssh' ? identity.signKey : undefined;
   const fp = signKey?.fingerprint || identity.sshKeyFingerprint;
   const path = signKey?.fingerprint ? signKey.path : identity.sshKeyPath;
   const encrypted = signKey ? !!signKey.encrypted : !!identity.keyEncrypted;
-  if (!encrypted || !fp || identity.inAgent || deps.sessionPassphrases.has(fp)) return true;
+  if (!encrypted || !fp || passphraseCovered(fp, identity.inAgent, (f) => deps.sessionPassphrases.has(f))) return true;
   const pass = await vscode.window.showInputBox({
     prompt: `Passphrase for ${keyLabel(path, fp)}`,
     password: true,

@@ -28,11 +28,12 @@ vscode-git-colabor/          # ← this repo IS the extension package (flattened
 │   ├── git-ext/GitApi.ts
 │   ├── tree/, scm/, reconcile/
 │   ├── commands.ts, config.ts, log.ts, types.ts, extension.ts
-├── git-colabor/             # git SUBMODULE — the CLI (standalone npm package)
+├── packages/git-colabor/    # the CLI (standalone npm package; a plain directory of this repo)
 │   └── src/{cli,core,askpass}/
 ├── build-scripts/copy-cli.mjs   # copies built CLI into resources/
-├── resources/               # bundled CLI at build time (gitignored artifacts)
-│   ├── cli.cjs
+├── resources/
+│   ├── cli.cjs              # bundled CLI at build time (gitignored artifact)
+│   ├── agent-relay.pl       # copied from src/agent/ at build time
 │   └── askpass.cjs
 ├── dist/extension.cjs       # bundled extension (build artifact)
 ├── tests/unit/              # extension unit tests (vitest)

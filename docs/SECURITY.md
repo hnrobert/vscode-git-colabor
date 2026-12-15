@@ -91,6 +91,8 @@ Honest boundaries:
 4. **ssh-agent residency:** once you load a key into ssh-agent (the manual `identity agent` path), the decrypted key lives in the agent's memory until removed — that is ssh-agent's trust model, not this tool's.
 5. **`--json` output goes to stdout** like any CLI; if you pipe it into shared logs, that's your channel to secure. The envelope never contains key material or passphrases.
 6. **Remembered HTTPS tokens** are protected by VS Code's secret storage — its OS-keychain trust model, not this tool's (§3.1).
+7. **Host keys are trust-on-first-use.** The askpass-forced ssh command sets `StrictHostKeyChecking=accept-new`: the first connection to an unknown host records its key without asking (the helper cannot answer that question, and must not), exactly as an accepted "yes" would have. A CHANGED host key is still refused by ssh. On a network you do not trust, check `known_hosts` after first contact.
+8. **The Windows agent relay widens nothing.** Git for Windows' ssh cannot open the ssh-agent service's pipe, so on Windows the extension runs `src/agent/agent-relay.pl` under Git's perl and carries ssh's agent connections to the host, which talks to the service (ARCHITECTURE §4). The relay listens on `<dataDir>/agent.sock` (mode `0600`, inside the `0700` data dir) and its channel to the host is the pair of pipes it was spawned with — so the set of processes that can ask the agent to sign is exactly the set that could already open the service's pipe: your own user's. Same-user malware is out of scope (§6.1) either way. The relay holds no key material and makes no decisions; it forwards bytes.
 
 ## 7. Reporting
 

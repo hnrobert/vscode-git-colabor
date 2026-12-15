@@ -16,7 +16,10 @@ import { SessionIdentityController } from './session/SessionIdentity.js';
 import { WindowAlwaysCoAuthors } from './coauthor/WindowAlwaysCoAuthors.js';
 import { HttpsAuthStore } from './https/HttpsAuthStore.js';
 import { credentialHelperBypass } from './session/credentials.js';
+import { AgentRelay } from './agent/AgentRelay.js';
 import { keyLabel, keyPathFor } from './session/keyLabel.js';
+import { passphraseCovered } from './session/keyLock.js';
+import { agentUnlocksForGit } from './session/shell.js';
 import { registerHttpsAuthProvider } from './commands/httpsAuth.js';
 import { declaredCommands, manifestHash, reloadDecision } from './devReload.js';
 import type { StatusJson } from './types.js';
@@ -43,7 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     // included) surfaces unchanged.
     promptFor: async (fp) => {
       const pass = await vscode.window.showInputBox({
-        prompt: `SSH key passphrase (push in progress) — ${keyLabel(keyPathFor(provider.current, fp), fp)}`,
+        prompt: `Passphrase for ${keyLabel(keyPathFor(provider.current, fp), fp)} (git is waiting for it)`,
         password: true,
         ignoreFocusOut: true,
       });
@@ -82,15 +85,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const provider = new IdentityTreeProvider(cli, git);
   provider.windowAlways = windowAlways;
-  // the ACTIVE identity's encrypted key is locked (not in the agent, no
-  // banked passphrase — e.g. the defaultIdentity prompt was skipped): the
-  // tree row swaps its ✓ for a green warning until the key is usable
+  // the ACTIVE identity's encrypted key is locked (held by no agent git's
+  // ssh can reach — never one on Windows — and no banked passphrase, e.g.
+  // the defaultIdentity prompt was skipped): the tree row swaps its ✓ for a
+  // green warning until the key is usable
+  const banked = (fp: string): boolean => sessionPassphrases.has(fp);
   provider.keyLocked = (row) =>
-    !!row.hasKey &&
-    !!row.keyEncrypted &&
-    !!row.sshKeyFingerprint &&
-    !row.inAgent &&
-    !sessionPassphrases.has(row.sshKeyFingerprint);
+    !!row.hasKey && !!row.keyEncrypted && !!row.sshKeyFingerprint && !passphraseCovered(row.sshKeyFingerprint, row.inAgent, banked);
   // HTTPS credentials per identity: tokens in VS Code's secret storage (or
   // this window's memory), never in a config file — on an https remote the
   // row's green mark follows them instead of the SSH key
@@ -137,6 +138,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     void provider.reload();
   };
   context.subscriptions.push({ dispose: () => sessionCtl.clear() });
+
+  // Windows: let git use the key the user loaded into ssh-agent. Git for
+  // Windows' ssh cannot open the ssh-agent service's pipe; the relay bridges
+  // that (agent/AgentRelay.ts). Once it is up, the ssh command and the sign
+  // wrapper gain SSH_AUTH_SOCK — hence the refresh below. Elsewhere a no-op.
+  const agentRelay = new AgentRelay({
+    scriptPath: context.asAbsolutePath('resources/agent-relay.pl'),
+    dataDir: colaborDir(),
+    log: logger,
+  });
+  context.subscriptions.push({ dispose: () => agentRelay.stop() }); // a window going away takes its relay with it
+  // the prompt for a key the agent holds waits for the relay's first start:
+  // asked before that, it would be asked for a passphrase the agent spares
+  let relayAttempt: Promise<void> = Promise.resolve();
+  const ensureAgentRelay = (): Promise<void> => {
+    if (process.platform !== 'win32') return relayAttempt;
+    relayAttempt = relayAttempt.then(async () => {
+      if (agentRelay.serving() || !git.gitPath) return;
+      if (await agentRelay.start(git.gitPath)) {
+        await sessionCtl.refresh();
+        void provider.reload();
+      }
+    });
+    return relayAttempt;
+  };
 
   // The identity whose HTTPS credentials are handed to git: the window's
   // session identity, else the selected repo's (config-derived) active one.
@@ -419,6 +445,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           pollWired = true;
           logger.info('vscode.git API acquired (via focus poll)');
           wireGitEvents();
+          void ensureAgentRelay();
           runReconcile();
           refresh();
         })
@@ -440,6 +467,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     logger.info('vscode.git API acquired');
     wireGitEvents();
     pollWired = true;
+    void ensureAgentRelay();
   } else {
     // The git extension's activation can complete a moment after ours (it
     // started only ~0.5s before us under Remote-SSH). Retry with backoff —
@@ -450,6 +478,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       pollWired = true;
       logger.info('vscode.git API acquired (late)');
       wireGitEvents();
+      void ensureAgentRelay(); // before the prompt below, which waits for it
       runReconcile();
       refresh();
       void maybePromptActiveKey(); // the one-shot check at activation raced the API
@@ -489,11 +518,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
 
   // After the first status paints, check the active identity: if it has an
-  // encrypted key that is NOT in ssh-agent and we hold no passphrase in this
-  // session (fresh window / reload / reconnect — passphrases are session-
-  // scoped memory only), prompt immediately, then verify WITHOUT loading into
-  // any agent (`identity agent --verify`). Cancel or wrong passphrase disables
-  // the identity (same as the in-use failure flow).
+  // encrypted key that no agent git's ssh can reach holds and we hold no
+  // passphrase in this session (fresh window / reload / reconnect —
+  // passphrases are session-scoped memory only), prompt immediately, then
+  // verify WITHOUT loading into any agent (`identity agent --verify`). A
+  // wrong or dismissed passphrase leaves the key locked — the row shows it,
+  // and clicking the identity asks again.
   // Re-runnable from THREE triggers: activation, late vscode.git API
   // acquisition, and every provider reload (the event delivers the status —
   // no extra CLI call). The third matters because the encryption flag can be
@@ -513,22 +543,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!active?.hasKey || !active.keyEncrypted || !active.sshKeyFingerprint) return;
     const fp = active.sshKeyFingerprint;
     if (promptedKeys.has(fp)) return;
+    // decided from here on, whatever the awaits below bring: two reloads in
+    // flight at once must not open two prompts for one key
+    promptedKeys.add(fp);
+    // a key the agent holds needs no passphrase — but on Windows only once the
+    // agent relay serves, so wait for its first start before deciding
+    await relayAttempt;
     let row = status?.identities.find((i) => i.id === active.id);
-    // live re-check: the snapshot predates activation, and agent forwarding
-    // on a remote window may have landed since — an agent-held key must
-    // never prompt at init time
-    if (!row?.inAgent) {
+    // live re-check (only worth a CLI call when no passphrase is banked):
+    // the snapshot predates activation, and agent forwarding on a remote
+    // window may have landed since — a key held by an agent git's ssh can
+    // reach must never prompt at init time
+    if (!banked(fp) && !agentUnlocksForGit(row?.inAgent)) {
       const ls = await cli.run(['identity', 'ls']).catch(() => undefined);
       const freshRow = ls?.ok
         ? ((ls.data as { identities?: { id: string; inAgent?: boolean }[] }).identities ?? []).find((i) => i.id === active.id)
         : undefined;
-      if (freshRow?.inAgent) row = freshRow as typeof row;
+      if (agentUnlocksForGit(freshRow?.inAgent)) row = freshRow as typeof row;
     }
-    if (sessionPassphrases.has(fp) || row?.inAgent) {
-      promptedKeys.add(fp); // covered — remember the decision
-      return;
+    if (passphraseCovered(fp, row?.inAgent, banked)) {
+      return; // covered — the decision stands
     }
-    promptedKeys.add(fp);
     const pass = await vscode.window.showInputBox({
       prompt: `Passphrase for ${active.name}'s key ${keyLabel(active.sshKeyPath, fp)}`,
       password: true,
@@ -563,14 +598,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }
     if (!verified) {
-      sessionPassphrases.delete(fp); // wrong passphrase
-      promptedKeys.delete(fp); // allow a retry on the next check
-      const roots = git.repoRoots;
-      for (const root of roots) {
-        await cli.run(['identity', 'disable', active.id], { cwd: root });
-      }
-      vscode.window.showWarningMessage(`Git Colabor: wrong passphrase — ${active.name} disabled. Click to retry.`);
-      void provider.reload();
+      // wrong passphrase: the key stays locked — the row shows it (the reload
+      // above paints the warning), and clicking the identity asks again. No
+      // second prompt from here, and the identity itself is untouched.
+      sessionPassphrases.delete(fp);
+      vscode.window.showWarningMessage(`Git Colabor: wrong passphrase — ${active.name}'s key stays locked. Click the identity to retry.`);
     }
   };
   // the pull variant, for callers that have no status yet (activation, late
@@ -579,8 +611,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     checkActiveKey(await provider.reload().catch(() => undefined));
   // every tree/status refresh re-evaluates the prompt condition using the
   // delivered status (guards make the miss path free; the healed-flag case
-  // above is exactly what this catches)
-  context.subscriptions.push(provider.onDidReload.event((s) => { void checkActiveKey(s); }));
+  // above is exactly what this catches), and on Windows gives a dead agent
+  // relay its restart — a served one costs nothing to re-check
+  context.subscriptions.push(
+    provider.onDidReload.event((s) => {
+      void checkActiveKey(s);
+      void ensureAgentRelay();
+    }),
+  );
   void maybePromptActiveKey();
 
   // (the old "git-config picked identity with an encrypted key" prompt died

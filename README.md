@@ -130,7 +130,7 @@ Threat model, protocol details, and explicit non-guarantees: [docs/SECURITY.md](
 
 **What if I stop using it?** `Logout Identity` clears the repo-local `user.*` / `core.sshCommand` / signing keys (content-matched, with a scope confirmation when global config is involved). Nothing global is left behind except an optional `commit.template` it set only if you had none.
 
-**Windows?** Supported (config under `%APPDATA%\git-colabor`). The passphrase bridge is a named pipe there — Node has no filesystem sockets on Windows. Git need not be on `PATH`: the extension drives the same `git` the Source Control view found (VS Code's `git.path` is followed).
+**Windows?** Supported (config under `%APPDATA%\git-colabor`). The passphrase bridge is a named pipe there — Node has no filesystem sockets on Windows. Git need not be on `PATH`: the extension drives the same `git` the Source Control view found (VS Code's `git.path` is followed). A key loaded into the Windows ssh-agent covers git there too: the extension runs a small relay (Git for Windows' own perl) between git's ssh and the agent service, so no passphrase is asked for. It needs a full Git for Windows — MinGit ships no perl, and without it an encrypted key asks for its passphrase once per window.
 
 ## Documentation
 

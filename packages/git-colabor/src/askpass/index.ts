@@ -27,10 +27,38 @@ function fingerprintOf(path: string): string | undefined {
   return m?.[0];
 }
 
+/**
+ * An answer goes out on stdout and the process ends only once the bytes are
+ * flushed (the caller may read late). That is the WHOLE outcome: the caller
+ * must never also see the failure line — a verify watching stderr for
+ * "passphrase" would stop ssh-keygen before it can use the answer.
+ */
+function answer(passphrase: string): void {
+  process.stdout.write(passphrase, () => process.exit(0));
+}
+
 async function main(): Promise<void> {
   let socketPath = process.env.GIT_COLABOR_ASKPASS_SOCK;
   let token = process.env.GIT_COLABOR_ASKPASS_TOKEN;
   let fingerprint = process.env.GIT_COLABOR_FINGERPRINT;
+
+  // ssh asks more than passphrases: a first contact with a host is "Are you
+  // sure you want to continue connecting?" (the ssh command built here takes
+  // that one away with StrictHostKeyChecking=accept-new; an older stored
+  // command still produces it). There is nothing to answer such a prompt
+  // with, and it must not be answered "yes" blindly — refuse it, and say
+  // what ssh asked instead of the passphrase line, which sent people to the
+  // wrong place.
+  const promptText = process.argv[2] ?? '';
+  if (promptText !== '' && !/passphrase/i.test(promptText)) {
+    const asked = promptText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(' ');
+    process.stderr.write(`git-colabor askpass: cannot answer this ssh prompt — ${asked.slice(0, 240)}\n`, () => process.exit(1));
+    return;
+  }
 
   // bare mode: the prompt is argv[2]. Its key-path format depends on the
   // caller — ssh says `Enter passphrase for key '/path': ` (single quotes),
@@ -56,9 +84,7 @@ async function main(): Promise<void> {
 
   if (socketPath && token && fingerprint) {
     const got = await askSocket(socketPath, token, fingerprint);
-    if (got) {
-      process.stdout.write(got, () => process.exit(0)); // exit only once the bytes are out
-    }
+    if (got) return answer(got);
   }
   if (fingerprint) {
     // bare mode with multiple instances: several windows / restarted exthosts
@@ -68,9 +94,7 @@ async function main(): Promise<void> {
     for (const b of discoverSessionBridges()) {
       if (b.socketPath === socketPath) continue; // already tried above
       const got = await askSocket(b.socketPath, b.token, fingerprint);
-      if (got) {
-        process.stdout.write(got, () => process.exit(0));
-      }
+      if (got) return answer(got);
     }
   }
   // failure trace (no secrets): makes "no passphrase available" diagnosable —

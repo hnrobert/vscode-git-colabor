@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { colaborDir } from '../askpass/AskpassServer.js';
 import { identitySigningKey, type SigningKey, type WindowSigning } from './signing.js';
-import { askpassWrapperScript, signWrapperScript, sshCommandFor, toShellPath } from './shell.js';
+import { askpassWrapperScript, gitAgentSocket, signWrapperScript, sshCommandFor, toShellPath } from './shell.js';
 
 /**
  * Per-WINDOW identity: applied by injecting git config through the
@@ -59,6 +59,8 @@ function injectConfig(pairs: Array<[string, string]>): void {
 
 export class SessionIdentityController {
   private current?: SessionIdentity;
+  /** the identity applied to this window; what git sees of it is derived again on every rebuild */
+  private identity?: ApplyInput;
   /** this window's signing: with the identity's key / Stop / untouched (config files decide) */
   private signingMode: 'identity' | 'off' | undefined;
   /** notified on every apply/clear so the tree can overlay + reload */
@@ -102,23 +104,10 @@ export class SessionIdentityController {
    * identity has none — never silently falling back to a repo/global key.
    */
   async apply(identity: ApplyInput): Promise<void> {
-    let sshCommand: string | undefined;
-    if (identity.hasKey && identity.sshKeyPath) {
-      const wrapper = await this.ensureAskpassWrapper();
-      sshCommand = sshCommandFor(identity.sshKeyPath, { askpassWrapper: wrapper });
-    }
-    const signingKey = identitySigningKey(identity);
-    // asName/asEmail override the COMMITTER fields only; the key binding
-    // and signing preference still follow the identity itself
-    this.current = {
-      id: identity.id,
-      name: identity.asName ?? identity.name,
-      email: identity.asEmail ?? identity.email,
-      sshCommand,
-      signingKey,
-    };
+    this.identity = identity;
     // signing follows the identity: a stored preference re-enables it, and a
     // key-less identity can never keep it on
+    const signingKey = identitySigningKey(identity);
     if (identity.signCommits && signingKey) this.signingMode = 'identity';
     else if (this.signingMode === 'identity' && !signingKey) this.signingMode = 'off';
     await this.rebuild();
@@ -145,6 +134,7 @@ export class SessionIdentityController {
   clear(): void {
     if (!this.current && !this.signingMode) return;
     this.log.info(`session identity cleared (${this.current?.name ?? 'signing only'})`);
+    this.identity = undefined;
     this.current = undefined;
     this.signingMode = undefined;
     for (const k of ['GIT_SSH_COMMAND', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'])
@@ -159,14 +149,40 @@ export class SessionIdentityController {
 
   /**
    * Re-inject after state OUTSIDE the identity changed — the HTTPS
-   * credential record of the active identity, or which identity is active.
+   * credential record of the active identity, which identity is active, or
+   * whether git can reach the ssh-agent (the Windows relay coming up).
    */
   async refresh(): Promise<void> {
     await this.rebuild();
   }
 
+  /**
+   * The applied identity as git sees it NOW: the ssh command and the signing
+   * key follow the agent as it is reachable at this moment, so a relay that
+   * came up since the apply only needs a rebuild.
+   */
+  private async derive(): Promise<SessionIdentity | undefined> {
+    const i = this.identity;
+    if (!i) return undefined;
+    let sshCommand: string | undefined;
+    if (i.hasKey && i.sshKeyPath) {
+      const wrapper = await this.ensureAskpassWrapper();
+      sshCommand = sshCommandFor(i.sshKeyPath, { askpassWrapper: wrapper, agentSocket: gitAgentSocket() });
+    }
+    // asName/asEmail override the COMMITTER fields only; the key binding
+    // and signing preference still follow the identity itself
+    return {
+      id: i.id,
+      name: i.asName ?? i.name,
+      email: i.asEmail ?? i.email,
+      sshCommand,
+      signingKey: identitySigningKey(i),
+    };
+  }
+
   /** Rebuild the full env injection from the current identity + signing state. */
   private async rebuild(): Promise<void> {
+    this.current = await this.derive();
     const s = this.current;
     const pairs: Array<[string, string]> = [];
     if (s) {
@@ -268,7 +284,7 @@ export class SessionIdentityController {
   private async ensureSignWrapper(): Promise<string> {
     const wrapperPath = join(colaborDir(), 'sign-wrapper.sh');
     const askpass = await this.ensureAskpassWrapper();
-    const content = signWrapperScript(askpass);
+    const content = signWrapperScript(askpass, process.platform, gitAgentSocket());
     return this.idempotentWrite(wrapperPath, content);
   }
 
