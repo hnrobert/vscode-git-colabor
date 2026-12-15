@@ -94,44 +94,94 @@ async function tokenState(store: HttpsAuthStore, id: string): Promise<string> {
 
 type Step = 'username' | 'password' | 'storage' | 'clear';
 
+/** Resolve the row's identity; undefined when the row is stale or the CLI fails. */
+async function identityOf(deps: CommandDeps, id: string): Promise<IdentityJson | undefined> {
+  return (await run<{ identities: IdentityJson[] }>(deps, ['identity', 'ls']))?.identities.find((i) => i.id === id);
+}
+
+/** The username input; undefined = cancelled or left empty. */
+async function askUsername(identity: IdentityJson, current?: string): Promise<string | undefined> {
+  const typed = await vscode.window.showInputBox({
+    prompt: `HTTPS username for ${identity.name}`,
+    placeHolder: 'login name, or the token name',
+    value: current,
+    ignoreFocusOut: true,
+  });
+  return typed === undefined || typed.trim() === '' ? undefined : typed.trim();
+}
+
+/** A password/token input; undefined = cancelled or left empty. */
+async function askToken(prompt: string, placeHolder?: string): Promise<string | undefined> {
+  const typed = await vscode.window.showInputBox({ prompt, placeHolder, password: true, ignoreFocusOut: true });
+  return typed ? typed : undefined;
+}
+
+/** Store + repaint; false (with the reason shown) when the store refuses. */
+async function save(deps: CommandDeps, store: HttpsAuthStore, id: string, input: Parameters<HttpsAuthStore['set']>[1]): Promise<boolean> {
+  try {
+    await store.set(id, input);
+  } catch (e) {
+    void vscode.window.showErrorMessage(`Git Colabor: could not store the HTTPS credentials (${e instanceof Error ? e.message : String(e)}).`);
+    return false;
+  }
+  await deps.provider?.reload();
+  return true;
+}
+
 /**
- * "Add / Change HTTPS Auth Credentials…" — the SSH key picker's counterpart
- * for an https remote: a small menu whose rows show the current state and
- * each open one step, then come back here (username and token are usually
- * set in one go; Esc leaves). A step asks only what it does not know yet:
- * the host comes from the selected repo's remote, and where the token lives
- * is asked when a token is first entered — a replacement keeps that choice,
- * and "Keep Token" changes it without retyping.
+ * "Add / Change HTTPS Auth Credentials…" — which one it is follows the
+ * store, not the menu bit (a row can lag a step behind): nothing recorded
+ * yet goes straight through username → token → where the token lives;
+ * a record opens the small menu below.
  */
 export async function changeHttpsAuth(deps: CommandDeps, item: unknown): Promise<void> {
   const id = rowIdentityId(item);
   const store = deps.httpsAuth;
   if (!id || !store) return;
-  const identity = (await run<{ identities: IdentityJson[] }>(deps, ['identity', 'ls']))?.identities.find((i) => i.id === id);
+  const identity = await identityOf(deps, id);
   if (!identity) return;
+  if (store.get(id)) return httpsCredentialsMenu(deps, store, id, identity);
 
+  const username = await askUsername(identity);
+  if (!username) return;
+  const token = await askToken(`Password or personal access token for ${username}@${selectedHttpsHost(deps) ?? 'the host'}`);
+  if (!token) return;
+  const host = await hostFor(deps, undefined);
+  if (host === undefined) return;
+  const mode = await pickMode();
+  if (!mode) return;
+  if (!(await save(deps, store, id, { username, host, mode, secret: token }))) return;
+  void vscode.window.showInformationMessage(`Git Colabor: HTTPS credentials for "${identity.name}" set (${username}@${host || 'any host'}).`);
+}
+
+/**
+ * The menu for an identity that already has HTTPS credentials — the SSH key
+ * picker's counterpart for an https remote: each row shows the current state
+ * and opens one step, then comes back here (Esc leaves). A step asks only
+ * what it does not know yet: the host comes from the selected repo's remote
+ * or the record, and a replacement token stays where the old one was —
+ * "Keep Token" moves it without retyping.
+ */
+async function httpsCredentialsMenu(deps: CommandDeps, store: HttpsAuthStore, id: string, identity: IdentityJson): Promise<void> {
   let changed = false;
   for (;;) {
     const rec = store.get(id);
-    const host = rec?.host || selectedHttpsHost(deps);
+    if (!rec) return;
+    const host = rec.host || selectedHttpsHost(deps);
     const items: Array<vscode.QuickPickItem & { step: Step }> = [
-      { label: '$(person) Username', description: rec?.username ?? 'not set', step: 'username' },
+      { label: '$(person) Username', description: rec.username, step: 'username' },
       { label: '$(key) Password or Token', description: await tokenState(store, id), step: 'password' },
+      { label: '$(lock) Keep Token', description: MODE_LABEL[rec.mode], step: 'storage' },
+      { label: '$(circle-slash) No HTTPS Credentials', step: 'clear' },
     ];
-    if (rec) {
-      items.push(
-        { label: '$(lock) Keep Token', description: MODE_LABEL[rec.mode], step: 'storage' },
-        { label: '$(circle-slash) No HTTPS Credentials', step: 'clear' },
-      );
-    }
     const picked = await vscode.window.showQuickPick(items, {
       title: `HTTPS Credentials — ${identity.name}${host ? ` · ${host}` : ''}`,
       matchOnDescription: true,
     });
     if (!picked) break; // Esc — done
     if (picked.step === 'username') changed = (await setUsername(deps, store, id, identity)) || changed;
-    else if (picked.step === 'password') changed = (await setPassword(deps, store, id, identity)) || changed;
-    else if (picked.step === 'storage') changed = (await setStorage(deps, store, id)) || changed;
+    else if (picked.step === 'password') changed = (await setPassword(deps, store, id, rec)) || changed;
+    else if (picked.step === 'storage') changed = (await setStorage(deps, store, id, rec)) || changed;
     else {
       await store.forget(id);
       await deps.provider?.reload();
@@ -146,83 +196,30 @@ export async function changeHttpsAuth(deps: CommandDeps, item: unknown): Promise
   );
 }
 
-/** Username row. A first username opens the record (no token yet — the Password row adds it). */
+/** Username row: the token and its storage mode stay as they are. */
 async function setUsername(deps: CommandDeps, store: HttpsAuthStore, id: string, identity: IdentityJson): Promise<boolean> {
   const rec = store.get(id);
-  const typed = await vscode.window.showInputBox({
-    prompt: `HTTPS username for ${identity.name}`,
-    placeHolder: 'login name, or the token name',
-    value: rec?.username,
-    ignoreFocusOut: true,
-  });
-  if (typed === undefined || typed.trim() === '') return false;
-  const host = await hostFor(deps, rec);
-  if (host === undefined) return false;
-  // without a token there is nothing to keep: "never store" is the inert
-  // placeholder until the Password row asks where the token should live
-  await store.set(id, { username: typed.trim(), host, mode: rec?.mode ?? 'ask' });
-  await deps.provider?.reload();
-  return true;
+  if (!rec) return false;
+  const username = await askUsername(identity, rec.username);
+  if (!username) return false;
+  return save(deps, store, id, { username, host: rec.host, mode: rec.mode });
 }
 
-/** Password row. The first token decides where it lives; a replacement keeps that decision. */
-async function setPassword(deps: CommandDeps, store: HttpsAuthStore, id: string, identity: IdentityJson): Promise<boolean> {
-  const rec = store.get(id);
-  let username = rec?.username;
-  if (!username) {
-    const typed = await vscode.window.showInputBox({
-      prompt: `HTTPS username for ${identity.name}`,
-      placeHolder: 'login name, or the token name',
-      ignoreFocusOut: true,
-    });
-    if (typed === undefined || typed.trim() === '') return false;
-    username = typed.trim();
-  }
-  const token = await vscode.window.showInputBox({
-    prompt: `Password or personal access token for ${username}@${rec?.host || selectedHttpsHost(deps) || 'the host'}`,
-    placeHolder: rec ? 'replaces the current token' : undefined,
-    password: true,
-    ignoreFocusOut: true,
-  });
-  if (token === undefined || token === '') return false;
-  const host = await hostFor(deps, rec);
-  if (host === undefined) return false;
-  // asked when nothing is being kept yet; a remembered or session token's
-  // replacement simply goes where the old one was
-  const mode = rec?.mode === 'remember' || rec?.mode === 'session' ? rec.mode : await pickMode();
-  if (!mode) return false;
-  try {
-    await store.set(id, { username, host, mode, secret: token });
-  } catch (e) {
-    void vscode.window.showErrorMessage(`Git Colabor: could not store the HTTPS credentials (${e instanceof Error ? e.message : String(e)}).`);
-    return false;
-  }
-  await deps.provider?.reload();
-  return true;
+/** Password row: the replacement token stays where the old one was. */
+async function setPassword(deps: CommandDeps, store: HttpsAuthStore, id: string, rec: HttpsAuthRecord): Promise<boolean> {
+  const token = await askToken(`Password or personal access token for ${rec.username}@${rec.host || selectedHttpsHost(deps) || 'the host'}`, 'replaces the current token');
+  if (!token) return false;
+  return save(deps, store, id, { ...rec, secret: token });
 }
 
 /** "Keep Token" row: move the token on hand to another storage mode — asked for only when none is on hand. */
-async function setStorage(deps: CommandDeps, store: HttpsAuthStore, id: string): Promise<boolean> {
-  const rec = store.get(id);
-  if (!rec) return false;
+async function setStorage(deps: CommandDeps, store: HttpsAuthStore, id: string, rec: HttpsAuthRecord): Promise<boolean> {
   const mode = await pickMode();
   if (!mode || mode === rec.mode) return false;
   let secret = (await store.credentials(id, undefined))?.password;
   if (!secret) {
-    const typed = await vscode.window.showInputBox({
-      prompt: `Password or personal access token for ${rec.username} — to keep it ${mode === 'remember' ? 'on this computer' : 'for this session'}`,
-      password: true,
-      ignoreFocusOut: true,
-    });
-    if (typed === undefined || typed === '') return false;
-    secret = typed;
+    secret = await askToken(`Password or personal access token for ${rec.username} — to keep it ${mode === 'remember' ? 'on this computer' : 'for this session'}`);
+    if (!secret) return false;
   }
-  try {
-    await store.set(id, { ...rec, mode, secret });
-  } catch (e) {
-    void vscode.window.showErrorMessage(`Git Colabor: could not store the HTTPS credentials (${e instanceof Error ? e.message : String(e)}).`);
-    return false;
-  }
-  await deps.provider?.reload();
-  return true;
+  return save(deps, store, id, { ...rec, mode, secret });
 }

@@ -101,7 +101,8 @@ function harness(repo: Repo | null = '/r', opts: { listedAs?: string } = {}) {
 const identityRows = async (provider: IdentityTreeProvider): Promise<Array<{ label: string; description?: string }>> => {
   const group = (await provider.getChildren()).find((i) => i.kind === 'identities-group');
   if (!group) throw new Error('no identities group');
-  return (await provider.getChildren(group)).map((i) => ({ label: String(i.label), description: i.description }));
+  // a TreeItem description may also be boolean (VS Code's type)
+  return (await provider.getChildren(group)).map((i) => ({ label: String(i.label), description: typeof i.description === 'string' ? i.description : undefined }));
 };
 
 const labels = async (provider: IdentityTreeProvider): Promise<string[]> => (await identityRows(provider)).map((r) => r.label);

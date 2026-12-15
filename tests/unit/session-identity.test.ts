@@ -27,12 +27,16 @@ const MANAGED = [
 let ctl: SessionIdentityController;
 let tmp: string;
 let prevXdg: string | undefined;
+/** what each test starts from (nothing managed set) and must end at */
 let snapshot: Record<string, string | undefined>;
+/** the live environment this suite was started in — put back after every test */
+let ambient: Record<string, string | undefined>;
 
 function injected(): Record<string, string> {
   const out: Record<string, string> = {};
   for (let i = 0; i < Number(process.env.GIT_CONFIG_COUNT ?? 0); i++) {
-    out[process.env[`GIT_CONFIG_KEY_${i}`]] = process.env[`GIT_CONFIG_VALUE_${i}`];
+    const key = process.env[`GIT_CONFIG_KEY_${i}`];
+    if (key !== undefined) out[key] = process.env[`GIT_CONFIG_VALUE_${i}`] ?? '';
   }
   return out;
 }
@@ -42,15 +46,21 @@ beforeEach(async () => {
   prevXdg = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = tmp;
   await mkdir(colaborDir(), { recursive: true });
-  snapshot = Object.fromEntries(MANAGED.map((k) => [k, process.env[k]]));
+  ambient = Object.fromEntries(MANAGED.map((k) => [k, process.env[k]]));
+  // every test starts with NO managed variable set: this suite may itself
+  // run inside a terminal where Git Colabor injected a live layer
+  // (GIT_CONFIG_COUNT=… from the window's session), and "clear() leaves no
+  // trace" must not be judged against that
+  for (const k of MANAGED) delete process.env[k];
+  snapshot = Object.fromEntries(MANAGED.map((k) => [k, undefined]));
   ctl = new SessionIdentityController(undefined, fakeLog);
 });
 
 afterEach(async () => {
   ctl.clear();
   for (const k of MANAGED) {
-    if (snapshot[k] === undefined) delete process.env[k];
-    else process.env[k] = snapshot[k];
+    if (ambient[k] === undefined) delete process.env[k];
+    else process.env[k] = ambient[k];
   }
   if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
   else process.env.XDG_CONFIG_HOME = prevXdg;
@@ -88,14 +98,14 @@ describe('SessionIdentityController — what it injects for a keyed identity', (
 
 describe('SessionIdentityController — the credential-helper bypass for HTTPS identities', () => {
   it("while the active identity has HTTPS credentials for a host, git's own credential helpers are off for that host", async () => {
-    let record: HttpsAuthRecord = { username: 'robert', host: 'itgitlab.nottingham.edu.cn', mode: 'remember' };
+    let record: HttpsAuthRecord = { username: 'robert', host: 'csprojects2.nottingham.edu.cn', mode: 'remember' };
     ctl.credentialBypass = () => credentialHelperBypass(record);
     await ctl.apply({ id: 'x', name: 'Robert', email: 'robert@x.com' });
 
     const env = injected();
     // an empty helper value resets the helper list for matching URLs
-    expect(env['credential.https://itgitlab.nottingham.edu.cn.helper']).toBe('');
-    expect(env['credential.http://itgitlab.nottingham.edu.cn.helper']).toBe('');
+    expect(env['credential.https://csprojects2.nottingham.edu.cn.helper']).toBe('');
+    expect(env['credential.http://csprojects2.nottingham.edu.cn.helper']).toBe('');
     expect(env['user.email']).toBe('robert@x.com'); // rides next to the identity
     expect(Object.keys(env).some((k) => k.includes('github'))).toBe(false); // other hosts keep their helpers
 

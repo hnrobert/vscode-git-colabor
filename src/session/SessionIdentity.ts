@@ -250,8 +250,8 @@ export class SessionIdentityController {
 
   /**
    * The executable SSH_ASKPASS wrapper around the bundled askpass.cjs
-   * (ssh execve()s SSH_ASKPASS, so the .cjs needs a shell shim re-execing it
-   * with this Node). Same file the CLI writes; content-compared, idempotent.
+   * (ssh execve()s SSH_ASKPASS, so the .cjs needs a shell shim that runs it
+   * again with this Node). Same file the CLI writes; content-compared, idempotent.
    */
   private async ensureAskpassWrapper(): Promise<string> {
     const wrapperPath = join(colaborDir(), 'askpass-wrapper.sh');

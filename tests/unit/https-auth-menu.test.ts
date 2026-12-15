@@ -56,8 +56,11 @@ function script(picks: Array<string | undefined>, inputs: Array<string | undefin
   inputBox.mockImplementation(async () => t.shift());
 }
 
-function depsWith(store: HttpsAuthStore): CommandDeps & { provider: { reload: ReturnType<typeof vi.fn> } } {
+type Deps = CommandDeps & { provider: { reload: ReturnType<typeof vi.fn> } };
+
+function depsWith(store: HttpsAuthStore, opts: { httpsRemote?: boolean } = {}): Deps {
   const reload = vi.fn(async () => undefined);
+  const remote = opts.httpsRemote === false ? null : { name: 'origin', url: `https://${HOST}/g/r.git`, transport: 'https', host: HOST };
   return {
     httpsAuth: store,
     cli: {
@@ -66,11 +69,17 @@ function depsWith(store: HttpsAuthStore): CommandDeps & { provider: { reload: Re
         data: { identities: [{ id: ID, name: 'Alice', email: 'alice@x.com', hasKey: false, isDefault: false }] },
       }),
     },
-    provider: { reload, current: { remote: { name: 'origin', url: `https://${HOST}/g/r.git`, transport: 'https', host: HOST } } },
-  } as unknown as CommandDeps & { provider: { reload: ReturnType<typeof vi.fn> } };
+    provider: { reload, current: { remote } },
+  } as unknown as Deps;
 }
 
 const ITEM = { payload: { id: ID } };
+const remembered = async (): Promise<{ store: HttpsAuthStore; secrets: ReturnType<typeof fakeSecrets> }> => {
+  const secrets = fakeSecrets();
+  const store = new HttpsAuthStore(secrets);
+  await store.set(ID, { username: 'alice', host: HOST, mode: 'remember', secret: 'ghp_tok' });
+  return { store, secrets };
+};
 
 beforeEach(() => {
   quickPick.mockReset();
@@ -78,60 +87,89 @@ beforeEach(() => {
   info.mockReset();
 });
 
-describe('the HTTPS credentials menu (the SSH key picker\'s counterpart)', () => {
-  it('username then token in one go: the host comes from the repo, the first token is asked where to live', async () => {
+describe('Add — nothing recorded yet: straight through, no menu', () => {
+  it('username → token → where the token lives; the host comes from the repo', async () => {
     const secrets = fakeSecrets();
     const store = new HttpsAuthStore(secrets);
     const deps = depsWith(store);
-    script(['Username', 'Password or Token', 'Remember', undefined], ['alice', 'ghp_tok']);
+    script(['Remember'], ['alice', 'ghp_tok']);
 
     await changeHttpsAuth(deps, ITEM);
 
+    // the storage picker is the only picker — no menu in between
+    expect(quickPick).toHaveBeenCalledTimes(1);
+    expect(inputBox).toHaveBeenCalledTimes(2);
     expect(store.get(ID)).toEqual({ username: 'alice', host: HOST, mode: 'remember' });
     expect(await store.credentials(ID, HOST)).toEqual({ username: 'alice', password: 'ghp_tok' });
-    expect(Object.values(secrets.dump())).toHaveLength(1);
     expect(deps.provider.reload).toHaveBeenCalled();
-    expect(info).toHaveBeenLastCalledWith(expect.stringContaining('alice@gitlab.example.com'));
+    expect(info).toHaveBeenLastCalledWith('Git Colabor: HTTPS credentials for "Alice" set (alice@gitlab.example.com).');
   });
 
-  it('starting from the Password row asks the username first; "Never store" keeps nothing', async () => {
-    const secrets = fakeSecrets();
-    const store = new HttpsAuthStore(secrets);
-    script(['Password or Token', 'Never store', undefined], ['bob', 'tok2']);
+  it('Esc at the token (or at the storage picker) saves nothing', async () => {
+    const store = new HttpsAuthStore(fakeSecrets());
+    script([], ['alice', undefined]);
+    await changeHttpsAuth(depsWith(store), ITEM);
+
+    script([undefined], ['alice', 'tok']);
+    await changeHttpsAuth(depsWith(store), ITEM);
+
+    expect(store.get(ID)).toBeUndefined();
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('without an https remote in the window the host is asked once', async () => {
+    const store = new HttpsAuthStore(fakeSecrets());
+    script(['Never store'], ['alice', 'tok', 'GitLab.Example.com']);
+
+    await changeHttpsAuth(depsWith(store, { httpsRemote: false }), ITEM);
+
+    expect(store.get(ID)).toEqual({ username: 'alice', host: 'gitlab.example.com', mode: 'ask' });
+    expect(store.ready(ID, 'gitlab.example.com')).toBe(false); // never stored
+  });
+});
+
+describe('Change — a record exists: the small menu', () => {
+  it('is what opens; its rows show the current state', async () => {
+    const { store } = await remembered();
+    quickPick.mockImplementationOnce(async (items: Array<{ label: string; description?: string }>) => {
+      expect(items.map((i) => [i.label.replace(/\$\([^)]*\) /, ''), i.description])).toEqual([
+        ['Username', 'alice'],
+        ['Password or Token', 'set'],
+        ['Keep Token', 'Remember — encrypted by VS Code'],
+        ['No HTTPS Credentials', undefined],
+      ]);
+      return undefined;
+    });
 
     await changeHttpsAuth(depsWith(store), ITEM);
 
-    expect(store.get(ID)).toEqual({ username: 'bob', host: HOST, mode: 'ask' });
-    expect(store.ready(ID, HOST)).toBe(false);
-    expect(JSON.parse(Object.values(secrets.dump())[0])).not.toHaveProperty('secret');
+    expect(inputBox).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
   });
 
-  it('a username alone opens the record — nothing to keep yet', async () => {
-    const store = new HttpsAuthStore(fakeSecrets());
-    script(['Username', undefined], ['alice']);
+  it('Username row: the token and its storage mode stay as they are', async () => {
+    const { store } = await remembered();
+    script(['Username', undefined], ['alice-work']);
 
     await changeHttpsAuth(depsWith(store), ITEM);
 
-    expect(store.get(ID)).toEqual({ username: 'alice', host: HOST, mode: 'ask' });
-    expect(store.ready(ID, HOST)).toBe(false); // no token → the row is not green
+    expect(store.get(ID)).toEqual({ username: 'alice-work', host: HOST, mode: 'remember' });
+    expect(await store.credentials(ID, HOST)).toEqual({ username: 'alice-work', password: 'ghp_tok' });
+    expect(info).toHaveBeenLastCalledWith(expect.stringContaining('alice-work@gitlab.example.com'));
   });
 
-  it('replacing a remembered token is not asked again where to keep it', async () => {
-    const store = new HttpsAuthStore(fakeSecrets());
-    await store.set(ID, { username: 'alice', host: HOST, mode: 'remember', secret: 'old' });
+  it('Password row: the replacement stays where the old token was — not asked again', async () => {
+    const { store } = await remembered();
     script(['Password or Token', undefined], ['new']);
 
     await changeHttpsAuth(depsWith(store), ITEM);
 
     expect(quickPick).toHaveBeenCalledTimes(2); // the menu twice — no storage picker in between
-    expect(store.get(ID)?.mode).toBe('remember');
     expect(await store.credentials(ID, HOST)).toEqual({ username: 'alice', password: 'new' });
   });
 
   it('"Keep Token" moves the token on hand without retyping it', async () => {
-    const secrets = fakeSecrets();
-    const store = new HttpsAuthStore(secrets);
-    await store.set(ID, { username: 'alice', host: HOST, mode: 'remember', secret: 'ghp_tok' });
+    const { store, secrets } = await remembered();
     script(['Keep Token', 'This session only', undefined], []);
 
     await changeHttpsAuth(depsWith(store), ITEM);
@@ -142,9 +180,7 @@ describe('the HTTPS credentials menu (the SSH key picker\'s counterpart)', () =>
   });
 
   it('"No HTTPS Credentials" removes the record', async () => {
-    const secrets = fakeSecrets();
-    const store = new HttpsAuthStore(secrets);
-    await store.set(ID, { username: 'alice', host: HOST, mode: 'remember', secret: 'ghp_tok' });
+    const { store, secrets } = await remembered();
     script(['No HTTPS Credentials'], []);
 
     await changeHttpsAuth(depsWith(store), ITEM);
@@ -155,38 +191,13 @@ describe('the HTTPS credentials menu (the SSH key picker\'s counterpart)', () =>
   });
 
   it('Esc inside a step comes back to the menu and changes nothing', async () => {
-    const store = new HttpsAuthStore(fakeSecrets());
-    await store.set(ID, { username: 'alice', host: HOST, mode: 'ask' });
+    const { store } = await remembered();
     script(['Username', undefined], [undefined]);
 
     await changeHttpsAuth(depsWith(store), ITEM);
 
     expect(quickPick).toHaveBeenCalledTimes(2);
-    expect(store.get(ID)).toEqual({ username: 'alice', host: HOST, mode: 'ask' });
+    expect(store.get(ID)).toEqual({ username: 'alice', host: HOST, mode: 'remember' });
     expect(info).not.toHaveBeenCalled();
-  });
-
-  it('the menu shows the current state on its rows', async () => {
-    const store = new HttpsAuthStore(fakeSecrets());
-    await store.set(ID, { username: 'alice', host: HOST, mode: 'session', secret: 'tok' });
-    quickPick.mockImplementationOnce(async (items: Array<{ label: string; description?: string }>) => {
-      expect(items.map((i) => [i.label.replace(/\$\([^)]*\) /, ''), i.description])).toEqual([
-        ['Username', 'alice'],
-        ['Password or Token', 'set — kept for this session'],
-        ['Keep Token', 'This session only'],
-        ['No HTTPS Credentials', undefined],
-      ]);
-      return undefined;
-    });
-
-    await changeHttpsAuth(depsWith(store), ITEM);
-
-    // with nothing recorded yet the last two rows are not offered
-    const empty = new HttpsAuthStore(fakeSecrets());
-    quickPick.mockImplementationOnce(async (items: Array<{ label: string; description?: string }>) => {
-      expect(items.map((i) => i.label.replace(/\$\([^)]*\) /, ''))).toEqual(['Username', 'Password or Token']);
-      return undefined;
-    });
-    await changeHttpsAuth(depsWith(empty), ITEM);
   });
 });

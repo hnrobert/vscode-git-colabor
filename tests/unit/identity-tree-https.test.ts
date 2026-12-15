@@ -105,7 +105,8 @@ async function rows(provider: IdentityTreeProvider): Promise<Row[]> {
   return (await provider.getChildren(group)).map((i) => ({
     label: String(i.label),
     green: (i.iconPath as { color?: { id: string } } | undefined)?.color?.id === GREEN,
-    description: i.description ?? '',
+    // a TreeItem description may also be boolean (VS Code's type)
+    description: typeof i.description === 'string' ? i.description : '',
     contextValue: i.contextValue ?? '',
     tooltip: String(i.tooltip ?? ''),
   }));
